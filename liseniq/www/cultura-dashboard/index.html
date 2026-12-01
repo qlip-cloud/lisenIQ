@@ -183,6 +183,7 @@ footer.credits{text-align:center;color:var(--ink-2);font-size:11px;margin-top:26
     <button class="tab-btn" data-tab="ranking">Ranking</button>
     <button class="tab-btn" data-tab="dispersion">Dispersión</button>
     <button class="tab-btn" data-tab="tendencias">Tendencias</button>
+    <button class="tab-btn" data-tab="timeline">Línea de Tiempo</button>
     <button class="tab-btn" data-tab="compvar">Comparar por Variable</button>
     <button class="tab-btn" data-tab="abiertas">Preguntas Abiertas</button>
     <button class="tab-btn" data-tab="insights">Insights Automáticos</button>
@@ -296,6 +297,7 @@ function adaptApiPayload(api) {
     preguntas_abiertas: openTextLabels,
     preguntas_abiertas_labels: Object.fromEntries(openTextLabels.map(k => [k, k])),
     variable_values_seen: api.meta.variable_values_seen || [],
+    creation: api.meta.creation || null,
   };
 
   return { meta: META, catalogs, atributos, respondents, roster, wordclouds_raw: api.wordclouds || {}, open_text_labels: openTextLabels, demoLabels, permission_ia: Boolean(api.permission_ia) };
@@ -608,7 +610,7 @@ window.__CD = {
   activeFilters, FILTER_FIELDS, isFilterActive, filteredRespondents, filteredRoster, filteredRespondentIds,
   flatVals, kpisGeneral, byTipo, byDimension, byAtributo, byDemografico, participacionPorGrupo,
   wordcloudsRaw: DATA.wordclouds_raw, wordCloudForLabel, openTextLabels: DATA.open_text_labels,
-  CURRENT_SURVEY: SURVEY, fetchSurveyApi, adaptApiPayload,
+  CURRENT_SURVEY: SURVEY, CURRENT_SURVEY_CREATION: META.creation, fetchSurveyApi, adaptApiPayload,
 };
 
 // ============================================================================
@@ -1006,7 +1008,7 @@ function buildFilterSummaryText() {
 // Recurses ONLY into specific script-populated wrapper divs (so their .card children
 // become individual units); everything else (including text blocks with inline <b>/<span>
 // markup, button rows, finding-items, etc.) is captured whole to avoid shattering it.
-const RECURSE_CONTAINER_IDS = new Set(['attr-dim-blocks', 'compvar-body', 'compvar-attr-blocks', 'wc-container', 'tendencias-body', 'trend-attr-blocks']);
+const RECURSE_CONTAINER_IDS = new Set(['attr-dim-blocks', 'compvar-body', 'compvar-attr-blocks', 'wc-container', 'tendencias-body', 'trend-attr-blocks', 'timeline-body', 'timeline-attr-blocks']);
 function collectFlowUnits(root) {
   const units = [];
   function isAtomic(el) {
@@ -1126,7 +1128,7 @@ async function exportAllPDF() {
     coverY += 18;
     const colW = contentWidth / 2;
     const rowH = 17;
-    const tabDots = { resumen: '#0889D6', tipos: '#0889D6', dimensiones: '#0889D6', atributos: '#0889D6', ranking: '#EB493C', dispersion: '#EB493C', tendencias: '#EB493C', compvar: '#EB493C', abiertas: '#48BBA1', insights: '#48BBA1', glosario: '#48BBA1' };
+    const tabDots = { resumen: '#0889D6', tipos: '#0889D6', dimensiones: '#0889D6', atributos: '#0889D6', ranking: '#EB493C', dispersion: '#EB493C', tendencias: '#EB493C', timeline: '#EB493C', compvar: '#EB493C', abiertas: '#48BBA1', insights: '#48BBA1', glosario: '#48BBA1' };
     tabButtons.forEach((b, i) => {
       const col = i < 6 ? 0 : 1;
       const row = i < 6 ? i : i - 6;
@@ -2528,6 +2530,383 @@ function renderTrendAttrBlocks(pairs, curRespondents, cmpRespondents) {
 }
 })();
 
+// ============================================================================
+// Pestaña "Línea de Tiempo": generaliza la comparación por pares de
+// Tendencias a N >= 2 mediciones seleccionadas simultáneamente (la medición
+// actual siempre es el primer punto; se agregan 1 o más mediciones más).
+// Reutiliza exactamente el mismo mecanismo de cruce entre mediciones que
+// Tendencias:
+//   - Atributos: por texto exacto (tipo|dimension|positivo) vía attrKey().
+//   - Campos demográficos: por texto normalizado de la etiqueta (norm +
+//     búsqueda de la clave cuya 'label' coincide), no por la key cruda,
+//     porque las keys/labels pueden variar entre mediciones.
+// ============================================================================
+(function () {
+'use strict';
+const CD = window.__CD, UI = window.__UI;
+const { DATA, META, ATTRS, COLORS, DIM_ORDEN, TIPO_ORDEN, MIN_N,
+  fmt1, fmtDelta, deltaColor, heatTier, escapeHtml, normalizeSearch,
+  filteredRespondents, activeFilters, FILTER_FIELDS, isFilterActive } = CD;
+const { charts, destroyChart, dlBtn } = UI;
+
+function tipoColor(tipo) { return COLORS[tipo] || '#888'; }
+const TL_PALETTE = ['#0889D6','#EB493C','#48BBA1','#F3C13B','#7B24FF','#F07A3C','#2F9880','#066AA8','#C2669A','#8C97A8'];
+
+// ---- estado local de esta pestaña ----
+let availableSurveys = null;  // null = aún no cargado
+let surveysError = null;
+let selectedNames = new Set();           // nombres (doc id qp_IQ_Survey) agregados, además de la medición actual
+const seriesCache = new Map();           // name -> { status: 'loading'|'ready'|'error', title, data, error }
+let attrSearch = '';
+
+function norm(s) {
+  return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+}
+function localMean(arr) {
+  const v = arr.filter(x => x != null && !isNaN(x));
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+}
+function avgForAttrIds(respondents, ids) {
+  const vals = [];
+  respondents.forEach(r => { ids.forEach(id => { if (r.r[id] != null) vals.push(r.r[id]); }); });
+  return { avg: localMean(vals), n: vals.length };
+}
+function attrKey(a) { return a.tipo + '|' + a.dimension + '|' + a.positivo; }
+function fmtDate(d) {
+  if (!d) return 'Sin fecha';
+  const dt = new Date(d);
+  return isNaN(dt) ? 'Sin fecha' : dt.toLocaleDateString('es-CO', { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function activeFilterFields() {
+  return FILTER_FIELDS.filter(f => activeFilters[f.key].size < (DATA.catalogs[f.key] || []).length);
+}
+// Igual que compareKeyFor() en Tendencias, pero recibe el payload (seriesData)
+// de CUALQUIER medición seleccionada, no solo "la" medición de comparación.
+function matchKeyFor(seriesData, f) {
+  const cats = seriesData.catalogs || {};
+  const labels = seriesData.demoLabels || {};
+  const target = norm(f.label ?? DATA.demoLabels?.[f.key]);
+  if (target) {
+    const byLabel = Object.keys(cats).find(k => norm(labels[k]) === target);
+    if (byLabel) return byLabel;
+  }
+  return (f.key in cats) ? f.key : null;
+}
+function filterSplitFor(seriesData) {
+  const applicable = [], notApplicable = [];
+  for (const f of activeFilterFields()) {
+    const cmpKey = matchKeyFor(seriesData, f);
+    if (cmpKey) applicable.push({ ...f, cmpKey }); else notApplicable.push(f);
+  }
+  return { applicable, notApplicable };
+}
+function filteredRespondentsFor(point) {
+  if (point.isCurrent) return filteredRespondents();
+  const { applicable } = filterSplitFor(point.data);
+  if (!applicable.length) return point.data.respondents;
+  const allowed = new Map(applicable.map(f => [f.key, new Set([...activeFilters[f.key]].map(norm))]));
+  return point.data.respondents.filter(r => applicable.every(f => allowed.get(f.key).has(norm(r[f.cmpKey]))));
+}
+
+async function ensureSurveyListTL() {
+  if (availableSurveys !== null || surveysError) return;
+  try {
+    const url = '/api/method/liseniq.api.cultura_dashboard.list_surveys?exclude=' + encodeURIComponent(CD.CURRENT_SURVEY || '');
+    const res = await fetch(url, { credentials: 'same-origin' });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.exc_type || res.statusText);
+    availableSurveys = body.message || [];
+  } catch (e) {
+    surveysError = String(e.message || e);
+  }
+  if (window.__UI && document.querySelector('.tab-btn[data-tab="timeline"].active')) renderTimelineAll();
+}
+
+async function toggleSeries(name, displayName, checked) {
+  if (checked) {
+    selectedNames.add(name);
+    if (!seriesCache.has(name)) {
+      seriesCache.set(name, { status: 'loading', title: displayName });
+      renderTimelineAll();
+      try {
+        const api = await CD.fetchSurveyApi(name);
+        const data = CD.adaptApiPayload(api);
+        seriesCache.set(name, { status: 'ready', title: displayName, data });
+      } catch (e) {
+        seriesCache.set(name, { status: 'error', title: displayName, error: String(e.message || e) });
+      }
+      renderTimelineAll();
+      return;
+    }
+  } else {
+    selectedNames.delete(name);
+  }
+  renderTimelineAll();
+}
+
+window.renderLineaTiempo = function renderLineaTiempo() {
+  UI.root.innerHTML = `
+  <div class="section-intro">Compara 2 o más mediciones a la vez como una línea de tiempo: puntaje general, tipos de cultura, dimensiones y preguntas individuales. ${isFilterActive() ? 'Se aplica el filtro demográfico activo arriba en todas las mediciones seleccionadas, cuando el campo existe en cada una.' : 'Sin filtro activo — se usa el 100% de cada medición.'}</div>
+  <div class="card">
+    <div id="timeline-selector"></div>
+  </div>
+  <div id="timeline-body"></div>
+  `;
+  ensureSurveyListTL();
+  renderTimelineAll();
+};
+
+function renderTimelineSelector() {
+  const el = document.getElementById('timeline-selector');
+  if (!el) return;
+  if (surveysError) {
+    el.innerHTML = `<div class="alert-item">⚠ No se pudo cargar la lista de mediciones: ${escapeHtml(surveysError)}</div>`;
+    return;
+  }
+  if (availableSurveys === null) {
+    el.innerHTML = `<p class="card-sub">Cargando mediciones disponibles…</p>`;
+    return;
+  }
+  if (!availableSurveys.length) {
+    el.innerHTML = `<p class="card-sub">No hay otras mediciones registradas en el sistema para armar una línea de tiempo.</p>`;
+    return;
+  }
+  el.innerHTML = `
+    <label style="font-size:12px;font-weight:800;color:var(--ink-2);text-transform:uppercase;letter-spacing:.03em;display:block;margin-bottom:8px">
+      Agrega mediciones a la línea de tiempo (la medición actual — "${escapeHtml(META.organizacion)}" — siempre está incluida):
+    </label>
+    <div style="display:flex;flex-wrap:wrap;gap:6px 18px;max-height:220px;overflow:auto;padding:4px 2px">
+      ${availableSurveys.map(s => {
+        const st = seriesCache.get(s.name);
+        const stLabel = st?.status === 'loading' ? ' <span style="color:var(--ink-2)">(cargando…)</span>'
+          : st?.status === 'error' ? ' <span style="color:#C2352A">(error)</span>' : '';
+        return `<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+          <input type="checkbox" class="timeline-pick" value="${escapeHtml(s.name)}" data-display-name="${escapeHtml(s.title)}" ${selectedNames.has(s.name) ? 'checked' : ''}>
+          ${escapeHtml(s.title)}${stLabel}
+        </label>`;
+      }).join('')}
+    </div>
+    <p class="card-sub" style="margin-top:8px">${selectedNames.size} medición(es) adicional(es) seleccionada(s). Selecciona al menos 1 para completar la línea de tiempo (mínimo 2 puntos en total).</p>
+  `;
+  el.querySelectorAll('.timeline-pick').forEach(cb => {
+    cb.addEventListener('change', e => {
+      toggleSeries(e.target.value, e.target.dataset.displayName, e.target.checked);
+    });
+  });
+}
+
+function buildPoints() {
+  const points = [{ key: '__current__', title: META.organizacion, creation: META.creation, data: DATA, isCurrent: true }];
+  selectedNames.forEach(name => {
+    const c = seriesCache.get(name);
+    if (c && c.status === 'ready') {
+      points.push({ key: name, title: c.title, creation: c.data.meta.creation, data: c.data, isCurrent: false });
+    }
+  });
+  const withDate = points.filter(p => p.creation);
+  const withoutDate = points.filter(p => !p.creation);
+  withDate.sort((a, b) => new Date(a.creation) - new Date(b.creation));
+  const ordered = [...withDate, ...withoutDate];
+  ordered.forEach(p => { p.idx = new Map(p.data.atributos.map(a => [attrKey(a), a])); });
+  return ordered;
+}
+
+function renderTimelineAll() {
+  renderTimelineSelector();
+  renderTimelineBody();
+}
+
+function renderTimelineBody() {
+  const body = document.getElementById('timeline-body');
+  if (!body) return;
+
+  const loadingNames = [...selectedNames].filter(n => seriesCache.get(n)?.status === 'loading');
+  const errorEntries = [...selectedNames].map(n => seriesCache.get(n)).filter(c => c && c.status === 'error');
+
+  const points = buildPoints();
+
+  if (loadingNames.length) {
+    body.innerHTML = `<div class="loading">Cargando ${loadingNames.length} medición(es)…</div>`;
+    return;
+  }
+  if (points.length < 2) {
+    body.innerHTML = `
+      <div class="card"><p class="card-sub">Selecciona al menos 1 medición adicional arriba (mínimo 2 mediciones en total) para construir la línea de tiempo.</p></div>
+      ${errorEntries.map(e => `<div class="alert-item">⚠ No se pudo cargar "${escapeHtml(e.title)}": ${escapeHtml(e.error)}</div>`).join('')}
+    `;
+    return;
+  }
+
+  // --- filtros demográficos no aplicables por punto (informativo) ---
+  const notApplicableByPoint = points.filter(p => !p.isCurrent).map(p => ({ title: p.title, notApplicable: filterSplitFor(p.data).notApplicable }))
+    .filter(x => x.notApplicable.length);
+
+  // --- Puntaje general por punto ---
+  const generalRows = points.map(p => {
+    const r = filteredRespondentsFor(p);
+    const g = avgForAttrIds(r, p.data.atributos.map(a => a.id));
+    return { point: p, avg: g.avg, n: g.n };
+  });
+
+  // --- Tipos de Cultura presentes en TODOS los puntos ---
+  const sharedTipos = TIPO_ORDEN.filter(t => points.every(p => p.data.atributos.some(a => a.tipo === t)));
+  const tipoSeries = sharedTipos.map(t => ({
+    tipo: t,
+    byPoint: points.map(p => {
+      const ids = p.data.atributos.filter(a => a.tipo === t).map(a => a.id);
+      return avgForAttrIds(filteredRespondentsFor(p), ids).avg;
+    }),
+  }));
+
+  // --- Dimensiones presentes en TODOS los puntos ---
+  const sharedDims = DIM_ORDEN.filter(d => points.every(p => p.data.atributos.some(a => a.dimension === d)));
+  const dimTipo = {}; ATTRS.forEach(a => { dimTipo[a.dimension] = a.tipo; });
+  const dimSeries = sharedDims.map(d => ({
+    dimension: d, tipo: dimTipo[d],
+    byPoint: points.map(p => {
+      const ids = p.data.atributos.filter(a => a.dimension === d).map(a => a.id);
+      return avgForAttrIds(filteredRespondentsFor(p), ids).avg;
+    }),
+  }));
+
+  // --- Preguntas con equivalente exacto en TODOS los puntos ---
+  const matchedAttrs = ATTRS.filter(a => points.every(p => p.idx.has(attrKey(a))));
+  const unmatchedCount = ATTRS.length - matchedAttrs.length;
+
+  if (!sharedTipos.length && !sharedDims.length && !matchedAttrs.length) {
+    body.innerHTML = `<div class="card"><div class="alert-item">⚠ Las mediciones seleccionadas no comparten ningún tipo, dimensión o pregunta con el mismo texto exacto — probablemente no son catálogos comparables. No hay línea de tiempo que mostrar.</div></div>`;
+    return;
+  }
+
+  const pointTitlesShort = points.map(p => p.title);
+  const pointDatesHTML = points.map(p => `<span style="font-size:11px;color:var(--ink-2)">${escapeHtml(p.title)}: ${fmtDate(p.creation)}</span>`).join(' · ');
+
+  body.innerHTML = `
+    ${errorEntries.map(e => `<div class="alert-item">⚠ No se pudo cargar "${escapeHtml(e.title)}": ${escapeHtml(e.error)}</div>`).join('')}
+    ${notApplicableByPoint.map(x => `<div class="finding-item warn"><span>⚠</span><span>"${escapeHtml(x.title)}" no tiene el campo ${x.notApplicable.map(f => '<b>' + escapeHtml(f.label) + '</b>').join(', ')} — ese filtro no se pudo aplicar ahí (se usó el 100% de esa medición para esos campos).</span></div>`).join('')}
+
+    <div class="kpi-row">
+      ${generalRows.map(r => `
+        <div class="card kpi-card">
+          <div class="kpi-label">${escapeHtml(r.point.title)}${r.point.isCurrent ? ' (actual)' : ''}</div>
+          <div class="kpi-value">${fmt1(r.avg)}</div>
+          <div class="kpi-sub">n=${r.n} · ${fmtDate(r.point.creation)}</div>
+        </div>
+      `).join('')}
+    </div>
+    <p class="card-sub">${pointDatesHTML}</p>
+
+    <div class="card">
+      <div style="position:relative">
+        ${dlBtn('chart-timeline-general','linea_tiempo_general','chart')}
+        <h3>Puntaje General en el Tiempo</h3>
+        <div class="chart-box"><canvas id="chart-timeline-general"></canvas></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="position:relative">
+        ${dlBtn('chart-timeline-tipo','linea_tiempo_tipos_cultura','chart')}
+        <h3>Tipos de Cultura en el Tiempo</h3>
+        <div class="chart-box"><canvas id="chart-timeline-tipo"></canvas></div>
+      </div>
+    </div>
+    <div class="card"><div style="position:relative">${dlBtn('table-timeline-tipo','tabla_linea_tiempo_tipos','table')}<div id="table-timeline-tipo" class="scroll-x"></div></div></div>
+
+    <div class="card">
+      <div style="position:relative">
+        ${dlBtn('chart-timeline-dim','linea_tiempo_dimensiones','chart')}
+        <h3>Dimensiones en el Tiempo</h3>
+        <div class="chart-box tall"><canvas id="chart-timeline-dim"></canvas></div>
+      </div>
+    </div>
+    <div class="card"><div style="position:relative">${dlBtn('table-timeline-dim','tabla_linea_tiempo_dimensiones','table')}<div id="table-timeline-dim" class="scroll-x"></div></div></div>
+
+    <div class="card">
+      <h3>Preguntas en el Tiempo</h3>
+      <p class="card-sub">${matchedAttrs.length} de ${ATTRS.length} preguntas tienen equivalente exacto en todas las mediciones seleccionadas.${unmatchedCount ? ' Las ' + unmatchedCount + ' restantes no se muestran.' : ''}</p>
+      <input class="search-box" id="timeline-attr-search" type="text" placeholder="Buscar pregunta…" value="${escapeHtml(attrSearch)}">
+    </div>
+    <div id="timeline-attr-blocks"></div>
+  `;
+
+  // ---- Chart: puntaje general ----
+  destroyChart('chart-timeline-general');
+  charts['chart-timeline-general'] = new Chart(document.getElementById('chart-timeline-general').getContext('2d'), {
+    type: 'line',
+    data: { labels: pointTitlesShort, datasets: [{ label: 'Puntaje General', data: generalRows.map(r => r.avg), borderColor: '#0889D6', backgroundColor: '#0889D633', fill: true, tension: .25, pointRadius: 4 }] },
+    options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5 } }, plugins: { legend: { display: false } } }
+  });
+
+  // ---- Chart + tabla: tipos ----
+  destroyChart('chart-timeline-tipo');
+  charts['chart-timeline-tipo'] = new Chart(document.getElementById('chart-timeline-tipo').getContext('2d'), {
+    type: 'line',
+    data: { labels: pointTitlesShort, datasets: tipoSeries.map(t => ({ label: t.tipo, data: t.byPoint, borderColor: tipoColor(t.tipo), backgroundColor: tipoColor(t.tipo) + '33', tension: .25, pointRadius: 4 })) },
+    options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5 } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } } }
+  });
+  document.getElementById('table-timeline-tipo').innerHTML = `
+    <table class="dtable"><thead><tr><th>Tipo de Cultura</th>${points.map(p => `<th>${escapeHtml(p.title)}</th>`).join('')}<th>Tendencia (último − primero)</th></tr></thead>
+    <tbody>${tipoSeries.map(t => {
+      const gap = (t.byPoint[t.byPoint.length - 1] != null && t.byPoint[0] != null) ? t.byPoint[t.byPoint.length - 1] - t.byPoint[0] : null;
+      return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${tipoColor(t.tipo)};margin-right:6px"></span>${t.tipo}</td>
+        ${t.byPoint.map(v => `<td><span class="pill" style="background:${heatTier(v).color}">${fmt1(v)}</span></td>`).join('')}
+        <td style="color:${deltaColor(gap)}">${fmtDelta(gap)}</td></tr>`;
+    }).join('')}</tbody></table>`;
+
+  // ---- Chart + tabla: dimensiones ----
+  destroyChart('chart-timeline-dim');
+  charts['chart-timeline-dim'] = new Chart(document.getElementById('chart-timeline-dim').getContext('2d'), {
+    type: 'line',
+    data: { labels: pointTitlesShort, datasets: dimSeries.map(d => ({ label: d.dimension, data: d.byPoint, borderColor: tipoColor(d.tipo), backgroundColor: tipoColor(d.tipo) + '33', tension: .25, pointRadius: 3 })) },
+    options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5 } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } } } }
+  });
+  document.getElementById('table-timeline-dim').innerHTML = `
+    <table class="dtable"><thead><tr><th>Dimensión</th>${points.map(p => `<th>${escapeHtml(p.title)}</th>`).join('')}<th>Tendencia (último − primero)</th></tr></thead>
+    <tbody>${dimSeries.map(d => {
+      const gap = (d.byPoint[d.byPoint.length - 1] != null && d.byPoint[0] != null) ? d.byPoint[d.byPoint.length - 1] - d.byPoint[0] : null;
+      return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${tipoColor(d.tipo)};margin-right:6px"></span>${d.dimension}</td>
+        ${d.byPoint.map(v => `<td><span class="pill" style="background:${heatTier(v).color}">${fmt1(v)}</span></td>`).join('')}
+        <td style="color:${deltaColor(gap)}">${fmtDelta(gap)}</td></tr>`;
+    }).join('')}</tbody></table>`;
+
+  document.getElementById('timeline-attr-search').addEventListener('input', e => { attrSearch = e.target.value; renderTimelineAttrBlocks(points, matchedAttrs); });
+  renderTimelineAttrBlocks(points, matchedAttrs);
+}
+
+function renderTimelineAttrBlocks(points, matchedAttrs) {
+  const container = document.getElementById('timeline-attr-blocks');
+  if (!container) return;
+  const q = attrSearch.trim() ? normalizeSearch(attrSearch) : '';
+  container.innerHTML = DIM_ORDEN.map(dim => {
+    let rows = matchedAttrs.filter(a => a.dimension === dim);
+    if (q) rows = rows.filter(a => normalizeSearch(a.positivo).includes(q));
+    if (!rows.length) return '';
+    const tipo = rows[0].tipo;
+    const body = rows.map(a => {
+      const byPoint = points.map(p => {
+        const pa = p.idx.get(attrKey(a));
+        return avgForAttrIds(filteredRespondentsFor(p), [pa.id]).avg;
+      });
+      const gap = (byPoint[byPoint.length - 1] != null && byPoint[0] != null) ? byPoint[byPoint.length - 1] - byPoint[0] : null;
+      return `<tr><td style="max-width:280px">${escapeHtml(a.positivo)}</td>
+        ${byPoint.map(v => `<td><span class="pill" style="background:${heatTier(v).color}">${fmt1(v)}</span></td>`).join('')}
+        <td style="color:${deltaColor(gap)}">${fmtDelta(gap)}</td></tr>`;
+    }).join('');
+    const safeDim = dim.replace(/\s+/g, '');
+    return `<div class="card" id="timeline-dim-${safeDim}">
+      <div style="position:relative">
+        ${dlBtn('timeline-dim-' + safeDim, 'linea_tiempo_' + dim, 'table')}
+        <h3><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${tipoColor(tipo)};margin-right:7px"></span>${dim}</h3>
+        <div class="scroll-x"><table class="dtable"><thead><tr><th>Atributo</th>${points.map(p => `<th>${escapeHtml(p.title)}</th>`).join('')}<th>Tendencia</th></tr></thead>
+        <tbody>${body}</tbody></table></div>
+      </div>
+    </div>`;
+  }).join('') || `<div class="card"><p class="card-sub">Sin resultados para "${escapeHtml(attrSearch)}".</p></div>`;
+}
+})();
+
 (function () {
 'use strict';
 const UI = window.__UI;
@@ -2539,6 +2918,7 @@ UI.RENDERERS.atributos = window.renderAtributos;
 UI.RENDERERS.ranking = window.renderRanking;
 UI.RENDERERS.dispersion = window.renderDispersion;
 UI.RENDERERS.tendencias = window.renderTendencias;
+UI.RENDERERS.timeline = window.renderLineaTiempo;
 UI.RENDERERS.compvar = window.renderCompVar;
 UI.RENDERERS.abiertas = window.renderAbiertas;
 UI.RENDERERS.insights = window.renderInsights;

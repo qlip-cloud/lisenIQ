@@ -2859,7 +2859,11 @@ function renderTimelineBody() {
   destroyChart('chart-timeline-dim');
   charts['chart-timeline-dim'] = new Chart(document.getElementById('chart-timeline-dim').getContext('2d'), {
     type: 'line',
-    data: { labels: pointTitlesShort, datasets: dimSeries.map(d => ({ label: d.dimension, data: d.byPoint, borderColor: tipoColor(d.tipo), backgroundColor: tipoColor(d.tipo) + '33', tension: .25, pointRadius: 3 })) },
+    data: { labels: pointTitlesShort, datasets: dimSeries.map((d, i) => {
+      const c = TL_PALETTE[i % TL_PALETTE.length];
+      const tipoIdx = sharedTipos.indexOf(d.tipo);
+      return { label: d.dimension, data: d.byPoint, borderColor: c, backgroundColor: c + '33', tension: .25, pointRadius: 4, pointStyle: ['circle', 'rect', 'triangle', 'rectRot'][tipoIdx % 4] || 'circle', borderDash: tipoIdx === 1 ? [6, 3] : (tipoIdx === 2 ? [2, 2] : []) };
+    }) },
     options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5 } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } } } }
   });
   document.getElementById('table-timeline-dim').innerHTML = `

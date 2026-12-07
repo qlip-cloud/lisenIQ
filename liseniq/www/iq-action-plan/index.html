@@ -351,7 +351,7 @@
                 </div>
             </div>
 
-            <!-- Paso 2: Alcance -->
+            <!-- Paso 2: Alcance (jerarquía Tema -> Dimensión -> Pregunta) -->
             <div class="ap-wizard-pane d-none" data-step-pane="2">
                 <div class="ap-field-group">
                     <label for="wiz-survey" class="ap-field-label">Medición <span class="ap-req">*</span></label>
@@ -364,15 +364,17 @@
                 </div>
 
                 <div id="wiz-scope-dim-topic-row" class="ap-form-grid-2 d-none">
-                    <div id="wiz-dimension-group" class="ap-field-group">
-                        <label for="wiz-dimension" class="ap-field-label">Dimensión <span class="ap-req">*</span></label>
-                        <select id="wiz-dimension" class="ap-select-box ap-select-box--form"></select>
-                    </div>
-                    <div id="wiz-topic-group" class="ap-field-group d-none">
+                    <div id="wiz-topic-group" class="ap-field-group">
                         <label for="wiz-topic" class="ap-field-label">
                             Tema <span id="wiz-topic-req" class="ap-req">*</span>
                         </label>
                         <select id="wiz-topic" class="ap-select-box ap-select-box--form"></select>
+                    </div>
+                    <div id="wiz-dimension-group" class="ap-field-group d-none">
+                        <label for="wiz-dimension" class="ap-field-label">
+                            Dimensión <span id="wiz-dimension-req" class="ap-req">*</span>
+                        </label>
+                        <select id="wiz-dimension" class="ap-select-box ap-select-box--form"></select>
                     </div>
                 </div>
 
@@ -491,8 +493,8 @@
                         <dl class="ap-summary-dl">
                             <div class="ap-summary-row"><dt>Medición</dt><dd id="sum-survey">-</dd></div>
                             <div class="ap-summary-row"><dt>Tipo</dt><dd id="sum-scope-type">-</dd></div>
-                            <div id="sum-row-dimension" class="ap-summary-row"><dt>Dimensión</dt><dd id="sum-dimension">-</dd></div>
                             <div id="sum-row-topic" class="ap-summary-row"><dt>Tema</dt><dd id="sum-topic">-</dd></div>
+                            <div id="sum-row-dimension" class="ap-summary-row"><dt>Dimensión</dt><dd id="sum-dimension">-</dd></div>
                             <div id="sum-row-question" class="ap-summary-row"><dt>Pregunta</dt><dd id="sum-question">-</dd></div>
                         </dl>
                     </div>

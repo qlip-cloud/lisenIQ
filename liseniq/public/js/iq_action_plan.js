@@ -7,6 +7,8 @@ const DEFAULT_SCALE_MAX = 5;
 const NO_SCORE_MESSAGE =
     "No hay un resultado disponible para este elemento en la medición seleccionada. Elige otro alcance o verifica los resultados.";
 
+let scopeRequestSeq = 0;
+
 const state = {
     activeView: "dashboard",
     company: "",
@@ -56,10 +58,10 @@ const state = {
         ap_target_date: "",
         ap_origin_survey: "",
         ap_scope_type: "Medición",
-        ap_dimension: "",
-        ap_dimension_label: "",
         ap_topic: "",
         ap_topic_label: "",
+        ap_dimension: "",
+        ap_dimension_label: "",
         ap_question: "",
         ap_question_label: "",
         ap_scope_label: "",
@@ -71,9 +73,10 @@ const state = {
         ap_scale_max: DEFAULT_SCALE_MAX,
         tasks: [],
         scopeCatalog: {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         },
@@ -546,10 +549,10 @@ function openWizardForCreate() {
         ap_target_date: today,
         ap_origin_survey: defaultSurvey,
         ap_scope_type: getOptionId(opts.scope_types[0]) || "Medición",
-        ap_dimension: "",
-        ap_dimension_label: "",
         ap_topic: "",
         ap_topic_label: "",
+        ap_dimension: "",
+        ap_dimension_label: "",
         ap_question: "",
         ap_question_label: "",
         ap_scope_label: "",
@@ -568,9 +571,10 @@ function openWizardForCreate() {
             },
         ],
         scopeCatalog: {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         },
@@ -587,9 +591,9 @@ function openWizardForCreate() {
     if (defaultSurvey) {
         loadScopeCatalogForSurvey(defaultSurvey);
     } else {
-        populateSelect("wiz-dimension", [], "Seleccionar dimensión...", false);
         populateSelect("wiz-topic", [], "Seleccionar tema...", false);
-        populateSelect("wiz-question", [], "Selecciona pregunta", false);
+        populateSelect("wiz-dimension", [], "Selecciona primero un tema...", false);
+        populateSelect("wiz-question", [], "Selecciona primero un tema...", false);
     }
     setWizardStep(1);
     switchView("wizard");
@@ -616,10 +620,10 @@ function openWizardForEdit(plan) {
         ap_target_date: plan.ap_target_date || getTodayIso(),
         ap_origin_survey: plan.ap_origin_survey || "",
         ap_scope_type: plan.ap_scope_type || "Medición",
-        ap_dimension: plan.ap_dimension || "",
-        ap_dimension_label: plan.dimension_label || "",
         ap_topic: plan.ap_topic || "",
         ap_topic_label: plan.topic_label || "",
+        ap_dimension: plan.ap_dimension || "",
+        ap_dimension_label: plan.dimension_label || "",
         ap_question: plan.ap_question || "",
         ap_question_label: plan.question_label || "",
         ap_scope_label: plan.ap_scope_label || "",
@@ -639,9 +643,10 @@ function openWizardForEdit(plan) {
                   }))
                 : [],
         scopeCatalog: {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         },
@@ -687,101 +692,127 @@ function syncWizardInputsFromState() {
     renderWizardTasksTable();
 }
 
-// Habilita y muestra los selectores de Dimensión, Tema y Pregunta según el tipo de alcance (Sección 6)
+// Muestra y habilita Tema (nivel superior), Dimensión (hija de Tema) y Pregunta según el tipo de alcance
 function updateScopeSelectorsVisibility() {
-    const scopeType = state.wizard.ap_scope_type;
+    const w = state.wizard;
+    const scopeType = w.ap_scope_type;
     const rowDimTopic = document.getElementById("wiz-scope-dim-topic-row");
-    const grpDim = document.getElementById("wiz-dimension-group");
     const grpTopic = document.getElementById("wiz-topic-group");
+    const grpDim = document.getElementById("wiz-dimension-group");
     const grpQuestion = document.getElementById("wiz-question-group");
-    const topicReqMark = document.getElementById("wiz-topic-req");
-    const dimSelect = document.getElementById("wiz-dimension");
+    const dimReqMark = document.getElementById("wiz-dimension-req");
     const topicSelect = document.getElementById("wiz-topic");
+    const dimSelect = document.getElementById("wiz-dimension");
     const questionSelect = document.getElementById("wiz-question");
 
-    const showDim = ["Dimensión", "Tema", "Pregunta"].includes(scopeType);
-    const showTopic = ["Tema", "Pregunta"].includes(scopeType);
+    const showTopic = ["Tema", "Dimensión", "Pregunta"].includes(scopeType);
+    const showDim = ["Dimensión", "Pregunta"].includes(scopeType);
     const showQuestion = scopeType === "Pregunta";
+    const hasTopic = Boolean(w.ap_topic);
 
-    if (rowDimTopic) rowDimTopic.classList.toggle("d-none", !showDim);
-    if (grpDim) grpDim.classList.toggle("d-none", !showDim);
+    if (rowDimTopic) rowDimTopic.classList.toggle("d-none", !showTopic);
     if (grpTopic) grpTopic.classList.toggle("d-none", !showTopic);
+    if (grpDim) grpDim.classList.toggle("d-none", !showDim);
     if (grpQuestion) grpQuestion.classList.toggle("d-none", !showQuestion);
 
-    if (topicReqMark) {
-        topicReqMark.classList.toggle("d-none", scopeType !== "Tema");
+    if (dimReqMark) {
+        dimReqMark.classList.toggle("d-none", scopeType !== "Dimensión");
     }
 
-    if (dimSelect) dimSelect.disabled = !showDim;
     if (topicSelect) topicSelect.disabled = !showTopic;
-    if (questionSelect) questionSelect.disabled = !showQuestion;
+    if (dimSelect) dimSelect.disabled = !showDim || !hasTopic;
+    if (questionSelect) questionSelect.disabled = !showQuestion || !hasTopic;
 }
 
-// Filtra los temas mostrados en #wiz-topic según la medición y la dimensión seleccionadas
-function filterAndRenderTopicsSelect() {
+// Filtra las dimensiones mostradas en #wiz-dimension estrictamente según el Tema seleccionado
+function filterAndRenderDimensionsSelect() {
     const w = state.wizard;
-    const allTopics = w.scopeCatalog.allTopics || w.scopeCatalog.topics || [];
+    const allDimensions = w.scopeCatalog.allDimensions || [];
+    const dimEl = document.getElementById("wiz-dimension");
 
-    let filteredTopics = allTopics;
-    if (w.ap_dimension) {
-        const byDim = allTopics.filter(
-            (t) =>
-                !Array.isArray(t.dimensions) ||
-                t.dimensions.length === 0 ||
-                t.dimensions.includes(w.ap_dimension)
-        );
-        filteredTopics = byDim.length > 0 ? byDim : allTopics;
+    if (!w.ap_topic) {
+        w.scopeCatalog.dimensions = [];
+        w.ap_dimension = "";
+        w.ap_dimension_label = "";
+        populateSelect("wiz-dimension", [], "Selecciona primero un tema...", false);
+        if (dimEl) {
+            dimEl.value = "";
+            dimEl.disabled = true;
+        }
+        return;
     }
-    w.scopeCatalog.topics = filteredTopics;
 
-    const topicPlaceholder =
-        w.ap_scope_type === "Pregunta"
-            ? "Todos los temas / Sin tema..."
-            : "Seleccionar tema...";
+    const filteredDims = allDimensions.filter(
+        (d) => Array.isArray(d.topics) && d.topics.includes(w.ap_topic)
+    );
+    w.scopeCatalog.dimensions = filteredDims;
 
-    populateSelect("wiz-topic", filteredTopics, topicPlaceholder, false);
+    let dimPlaceholder = "Seleccionar dimensión...";
+    if (w.ap_scope_type === "Pregunta") {
+        dimPlaceholder =
+            filteredDims.length > 0
+                ? "Todas las dimensiones..."
+                : "Sin dimensiones para este tema";
+    } else if (filteredDims.length === 0) {
+        dimPlaceholder = "Sin dimensiones para este tema";
+    }
 
-    const topicEl = document.getElementById("wiz-topic");
-    if (topicEl) {
-        if (w.ap_topic && filteredTopics.some((t) => t.id === w.ap_topic)) {
-            topicEl.value = w.ap_topic;
-            w.ap_topic_label = findLabelById(allTopics, w.ap_topic);
+    populateSelect("wiz-dimension", filteredDims, dimPlaceholder, false);
+
+    if (dimEl) {
+        dimEl.disabled = !["Dimensión", "Pregunta"].includes(w.ap_scope_type);
+        if (w.ap_dimension && filteredDims.some((d) => d.id === w.ap_dimension)) {
+            dimEl.value = w.ap_dimension;
+            w.ap_dimension_label = findLabelById(allDimensions, w.ap_dimension);
         } else {
-            if (w.ap_scope_type !== "Pregunta") {
-                w.ap_topic = "";
-                w.ap_topic_label = "";
-            }
-            topicEl.value = "";
+            w.ap_dimension = "";
+            w.ap_dimension_label = "";
+            dimEl.value = "";
         }
     }
 }
 
-// Filtra las preguntas mostradas en #wiz-question según la medición, Dimensión y Tema seleccionados
+// Filtra las preguntas mostradas en #wiz-question según el Tema y la Dimensión seleccionados
 function filterAndRenderQuestionsSelect() {
     const w = state.wizard;
-    const baseQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
+    const baseQuestions = w.scopeCatalog.allQuestions || [];
+    const questionEl = document.getElementById("wiz-question");
+
+    if (!w.ap_topic) {
+        w.scopeCatalog.questions = [];
+        w.ap_question = "";
+        w.ap_question_label = "";
+        populateSelect("wiz-question", [], "Selecciona primero un tema...", false);
+        if (questionEl) {
+            questionEl.value = "";
+            questionEl.disabled = true;
+        }
+        return;
+    }
 
     const filtered = baseQuestions.filter((q) => {
-        const matchDim = !w.ap_dimension || q.dimension === w.ap_dimension;
         const matchTopic = !w.ap_topic || q.topic === w.ap_topic;
-        return matchDim && matchTopic;
+        const matchDim = !w.ap_dimension || q.dimension === w.ap_dimension;
+        return matchTopic && matchDim;
     });
     w.scopeCatalog.questions = filtered;
 
-    populateSelect("wiz-question", filtered, "Selecciona pregunta", false);
+    const placeholder =
+        filtered.length > 0 ? "Selecciona pregunta" : "Sin preguntas para este filtro";
+    populateSelect("wiz-question", filtered, placeholder, false);
 
-    const questionEl = document.getElementById("wiz-question");
     if (questionEl) {
+        questionEl.disabled = w.ap_scope_type !== "Pregunta";
         if (w.ap_question && filtered.some((q) => q.id === w.ap_question)) {
             questionEl.value = w.ap_question;
             const qMatch = filtered.find((q) => q.id === w.ap_question);
             if (qMatch) {
                 w.ap_question_label = qMatch.label || w.ap_question;
-                if (!w.ap_topic && qMatch.topic) {
-                    w.ap_topic = qMatch.topic;
-                    w.ap_topic_label =
-                        qMatch.topic_label ||
-                        findLabelById(w.scopeCatalog.allTopics || [], qMatch.topic);
+                if (!w.ap_dimension && qMatch.dimension) {
+                    w.ap_dimension = qMatch.dimension;
+                    w.ap_dimension_label =
+                        qMatch.dimension_label ||
+                        findLabelById(w.scopeCatalog.allDimensions || [], qMatch.dimension);
                 }
             }
         } else {
@@ -792,20 +823,24 @@ function filterAndRenderQuestionsSelect() {
     }
 }
 
-// Carga desde backend las dimensiones, temas y preguntas atados a la medición seleccionada
+// Carga desde backend los temas (nivel superior), dimensiones y preguntas atados a la medición seleccionada
 async function loadScopeCatalogForSurvey(surveyName) {
     const w = state.wizard;
+    const requestId = ++scopeRequestSeq;
+
     if (!surveyName) {
         w.scopeCatalog = {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         };
-        populateSelect("wiz-dimension", [], "Seleccionar dimensión...", false);
         populateSelect("wiz-topic", [], "Seleccionar tema...", false);
-        populateSelect("wiz-question", [], "Selecciona pregunta", false);
+        populateSelect("wiz-dimension", [], "Selecciona primero un tema...", false);
+        populateSelect("wiz-question", [], "Selecciona primero un tema...", false);
+        updateScopeSelectorsVisibility();
         return;
     }
 
@@ -815,77 +850,65 @@ async function loadScopeCatalogForSurvey(surveyName) {
             {
                 survey_name: surveyName,
                 scope_type: w.ap_scope_type,
-                dimension: w.ap_dimension,
                 topic: w.ap_topic,
+                dimension: w.ap_dimension,
             },
             "GET"
         );
+
+        // Descartamos respuestas atrasadas si el usuario cambió de medición mientras cargaba
+        if (requestId !== scopeRequestSeq) return;
+
         if (res) {
             const allTopics = res.all_topics || res.topics || [];
+            const allDimensions = res.all_dimensions || res.dimensions || [];
             const allQuestions = res.all_questions || res.questions || [];
             w.scopeCatalog = {
-                dimensions: res.dimensions || [],
-                topics: res.topics || allTopics,
+                topics: allTopics,
                 allTopics,
+                dimensions: res.dimensions || allDimensions,
+                allDimensions,
                 questions: res.questions || allQuestions,
                 allQuestions,
             };
 
-            populateSelect("wiz-dimension", w.scopeCatalog.dimensions, "Seleccionar dimensión...", false);
+            const topicPlaceholder =
+                allTopics.length > 0 ? "Seleccionar tema..." : "Sin temas en esta medición";
+            populateSelect("wiz-topic", allTopics, topicPlaceholder, false);
 
-            const dimEl = document.getElementById("wiz-dimension");
-            if (dimEl) {
-                if (w.ap_dimension && w.scopeCatalog.dimensions.some((d) => d.id === w.ap_dimension)) {
-                    dimEl.value = w.ap_dimension;
-                    w.ap_dimension_label = findLabelById(w.scopeCatalog.dimensions, w.ap_dimension);
+            const topicEl = document.getElementById("wiz-topic");
+            if (topicEl) {
+                if (w.ap_topic && allTopics.some((t) => t.id === w.ap_topic)) {
+                    topicEl.value = w.ap_topic;
+                    w.ap_topic_label = findLabelById(allTopics, w.ap_topic);
                 } else {
-                    w.ap_dimension = "";
-                    w.ap_dimension_label = "";
-                    dimEl.value = "";
+                    w.ap_topic = "";
+                    w.ap_topic_label = "";
+                    topicEl.value = "";
                 }
             }
 
-            filterAndRenderTopicsSelect();
+            filterAndRenderDimensionsSelect();
             filterAndRenderQuestionsSelect();
+            updateScopeSelectorsVisibility();
         }
         await refreshWizardInitialScore();
     } catch (err) {
+        if (requestId !== scopeRequestSeq) return;
         console.error("[iq_action_plan] Error cargando alcance:", err);
-    }
-}
-
-// Consulta en backend las preguntas y temas de la medición que cumplan con la Dimensión y Tema seleccionados
-async function reloadFilteredQuestionsFromBackend() {
-    const w = state.wizard;
-    if (!w.ap_origin_survey) return;
-    try {
-        const res = await callBackend(
-            "get_survey_scope_options",
-            {
-                survey_name: w.ap_origin_survey,
-                scope_type: w.ap_scope_type,
-                dimension: w.ap_dimension,
-                topic: w.ap_topic,
-            },
-            "GET"
-        );
-        if (res) {
-            if (Array.isArray(res.all_topics)) {
-                w.scopeCatalog.allTopics = res.all_topics;
-            }
-            if (Array.isArray(res.topics)) {
-                w.scopeCatalog.topics = res.topics;
-            }
-            if (Array.isArray(res.all_questions)) {
-                w.scopeCatalog.allQuestions = res.all_questions;
-            }
-            if (Array.isArray(res.questions)) {
-                w.scopeCatalog.questions = res.questions;
-            }
-            filterAndRenderQuestionsSelect();
-        }
-    } catch (err) {
-        console.error("[iq_action_plan] Error filtrando preguntas:", err);
+        w.scopeCatalog = {
+            topics: [],
+            allTopics: [],
+            dimensions: [],
+            allDimensions: [],
+            questions: [],
+            allQuestions: [],
+        };
+        populateSelect("wiz-topic", [], "Seleccionar tema...", false);
+        populateSelect("wiz-dimension", [], "Selecciona primero un tema...", false);
+        populateSelect("wiz-question", [], "Selecciona primero un tema...", false);
+        updateScopeSelectorsVisibility();
+        showNotification("No fue posible cargar los temas y dimensiones de la medición.", "error");
     }
 }
 
@@ -899,8 +922,8 @@ async function refreshWizardInitialScore() {
             {
                 survey_name: w.ap_origin_survey,
                 scope_type: w.ap_scope_type,
-                dimension: w.ap_dimension,
                 topic: w.ap_topic,
+                dimension: w.ap_dimension,
                 question: w.ap_question,
             },
             "GET"
@@ -926,14 +949,14 @@ async function refreshWizardInitialScore() {
                 w.ap_target_score = Math.max(w.ap_scale_min, suggested);
             }
 
-            if (res.dimension_label) {
-                w.ap_dimension_label = res.dimension_label;
-            }
-            if (res.topic && !w.ap_topic && w.ap_scope_type === "Pregunta") {
-                w.ap_topic = res.topic;
-            }
             if (res.topic_label) {
                 w.ap_topic_label = res.topic_label;
+            }
+            if (res.dimension && !w.ap_dimension && w.ap_scope_type === "Pregunta") {
+                w.ap_dimension = res.dimension;
+            }
+            if (res.dimension_label) {
+                w.ap_dimension_label = res.dimension_label;
             }
             if (res.question_label) {
                 w.ap_question_label = res.question_label;
@@ -1073,60 +1096,60 @@ function renderWizardTasksTable() {
         .join("");
 }
 
-// Resuelve el dt_title de la Dimensión seleccionada para el Paso 5 (Resumen)
-function resolveSummaryDimensionLabel(w) {
-    if (!w.ap_dimension) return "-";
-    const fromDimCatalog = findLabelById(w.scopeCatalog.dimensions || [], w.ap_dimension);
-    if (fromDimCatalog && fromDimCatalog !== "-" && fromDimCatalog !== w.ap_dimension) {
-        return fromDimCatalog;
-    }
-    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
-    const qWithDim = allQuestions.find((q) => q.dimension === w.ap_dimension && q.dimension_label);
-    if (qWithDim && qWithDim.dimension_label) {
-        return qWithDim.dimension_label;
-    }
-    if (w.ap_dimension_label && w.ap_dimension_label !== w.ap_dimension) {
-        return w.ap_dimension_label;
-    }
-    return fromDimCatalog || w.ap_dimension;
-}
-
-// Resuelve el dt_title del Tema seleccionado o inferido para el Paso 5 (Resumen), evitando mostrar el name
+// Resuelve el dt_title del Tema seleccionado para el Paso 5 (Resumen)
 function resolveSummaryTopicLabel(w) {
-    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
-    const selectedQuestion = allQuestions.find((q) => q.id === w.ap_question) || null;
-    const topicId =
-        w.ap_topic ||
-        (w.ap_scope_type === "Pregunta" && selectedQuestion ? selectedQuestion.topic : "");
-
-    if (!topicId) {
-        return "No aplica / Sin tema";
-    }
-
-    const fromAllTopics = findLabelById(w.scopeCatalog.allTopics || [], topicId);
-    if (fromAllTopics && fromAllTopics !== "-" && fromAllTopics !== topicId) {
+    if (!w.ap_topic) return "-";
+    const fromAllTopics = findLabelById(w.scopeCatalog.allTopics || [], w.ap_topic);
+    if (fromAllTopics && fromAllTopics !== "-" && fromAllTopics !== w.ap_topic) {
         return fromAllTopics;
     }
-
-    const fromTopics = findLabelById(w.scopeCatalog.topics || [], topicId);
-    if (fromTopics && fromTopics !== "-" && fromTopics !== topicId) {
-        return fromTopics;
+    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
+    const qWithTopic = allQuestions.find((q) => q.topic === w.ap_topic && q.topic_label);
+    if (qWithTopic && qWithTopic.topic_label) {
+        return qWithTopic.topic_label;
     }
-
-    if (selectedQuestion && selectedQuestion.topic === topicId && selectedQuestion.topic_label) {
-        return selectedQuestion.topic_label;
-    }
-
-    const anyQuestionWithTopic = allQuestions.find((q) => q.topic === topicId && q.topic_label);
-    if (anyQuestionWithTopic && anyQuestionWithTopic.topic_label) {
-        return anyQuestionWithTopic.topic_label;
-    }
-
-    if (w.ap_topic_label && w.ap_topic_label !== topicId) {
+    if (w.ap_topic_label && w.ap_topic_label !== w.ap_topic) {
         return w.ap_topic_label;
     }
+    return fromAllTopics || w.ap_topic;
+}
 
-    return fromAllTopics || fromTopics || topicId;
+// Resuelve el dt_title de la Dimensión seleccionada o inferida para el Paso 5 (Resumen)
+function resolveSummaryDimensionLabel(w) {
+    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
+    const selectedQuestion = allQuestions.find((q) => q.id === w.ap_question) || null;
+    const dimId =
+        w.ap_dimension ||
+        (w.ap_scope_type === "Pregunta" && selectedQuestion ? selectedQuestion.dimension : "");
+
+    if (!dimId) {
+        return "No aplica / Sin dimensión";
+    }
+
+    const fromAllDims = findLabelById(w.scopeCatalog.allDimensions || [], dimId);
+    if (fromAllDims && fromAllDims !== "-" && fromAllDims !== dimId) {
+        return fromAllDims;
+    }
+
+    const fromDims = findLabelById(w.scopeCatalog.dimensions || [], dimId);
+    if (fromDims && fromDims !== "-" && fromDims !== dimId) {
+        return fromDims;
+    }
+
+    if (selectedQuestion && selectedQuestion.dimension === dimId && selectedQuestion.dimension_label) {
+        return selectedQuestion.dimension_label;
+    }
+
+    const anyQuestionWithDim = allQuestions.find((q) => q.dimension === dimId && q.dimension_label);
+    if (anyQuestionWithDim && anyQuestionWithDim.dimension_label) {
+        return anyQuestionWithDim.dimension_label;
+    }
+
+    if (w.ap_dimension_label && w.ap_dimension_label !== dimId) {
+        return w.ap_dimension_label;
+    }
+
+    return fromAllDims || fromDims || dimId;
 }
 
 // Resuelve el qn_statement de la Pregunta seleccionada para el Paso 5 (Resumen)
@@ -1163,16 +1186,16 @@ function renderWizardSummary() {
 
     setTxt("sum-survey", findLabelById(opts.surveys, w.ap_origin_survey));
     setTxt("sum-scope-type", w.ap_scope_type);
-    setTxt("sum-dimension", resolveSummaryDimensionLabel(w));
     setTxt("sum-topic", resolveSummaryTopicLabel(w));
+    setTxt("sum-dimension", resolveSummaryDimensionLabel(w));
     setTxt("sum-question", resolveSummaryQuestionLabel(w));
 
-    const showDim = ["Dimensión", "Tema", "Pregunta"].includes(w.ap_scope_type);
-    const showTopic = ["Tema", "Pregunta"].includes(w.ap_scope_type);
+    const showTopic = ["Tema", "Dimensión", "Pregunta"].includes(w.ap_scope_type);
+    const showDim = ["Dimensión", "Pregunta"].includes(w.ap_scope_type);
     const showQuestion = w.ap_scope_type === "Pregunta";
 
-    document.getElementById("sum-row-dimension")?.classList.toggle("d-none", !showDim);
     document.getElementById("sum-row-topic")?.classList.toggle("d-none", !showTopic);
+    document.getElementById("sum-row-dimension")?.classList.toggle("d-none", !showDim);
     document.getElementById("sum-row-question")?.classList.toggle("d-none", !showQuestion);
 
     const diff = Number((Number(w.ap_target_score || 0) - Number(w.ap_initial_score || 0)).toFixed(2));
@@ -1230,15 +1253,15 @@ function captureCurrentStepInputs() {
     } else if (w.step === 2) {
         w.ap_origin_survey = getVal("wiz-survey");
         w.ap_scope_type = getVal("wiz-scope-type") || "Medición";
-        w.ap_dimension = getVal("wiz-dimension");
         w.ap_topic = getVal("wiz-topic");
+        w.ap_dimension = getVal("wiz-dimension");
         w.ap_question = getVal("wiz-question");
 
-        if (w.ap_dimension) {
-            w.ap_dimension_label = resolveSummaryDimensionLabel(w);
-        }
         if (w.ap_topic) {
             w.ap_topic_label = resolveSummaryTopicLabel(w);
+        }
+        if (w.ap_dimension) {
+            w.ap_dimension_label = resolveSummaryDimensionLabel(w);
         }
 
         if (w.ap_scope_type === "Pregunta" && w.ap_question) {
@@ -1256,7 +1279,7 @@ function captureCurrentStepInputs() {
                     w.ap_dimension = qObj.dimension;
                     w.ap_dimension_label =
                         qObj.dimension_label ||
-                        findLabelById(w.scopeCatalog.dimensions || [], qObj.dimension);
+                        findLabelById(w.scopeCatalog.allDimensions || [], qObj.dimension);
                 }
             }
         }
@@ -1267,8 +1290,8 @@ function captureCurrentStepInputs() {
 
 /**
  * Valida los campos obligatorios de cada paso del Wizard incluyendo:
- * - Sección 6: Tema solo obligatorio cuando el alcance es Tema.
- * - Punto 3 (Sección 8 y HU-04): Validación completa de acciones y advertencia si fecha compromiso < fecha inicio.
+ * - Jerarquía Tema -> Dimensión -> Pregunta en el Paso 2.
+ * - Validación completa de acciones y advertencia si fecha compromiso < fecha inicio en el Paso 4.
  */
 function validateWizardStep(step) {
     captureCurrentStepInputs();
@@ -1300,12 +1323,12 @@ function validateWizardStep(step) {
             showNotification("Selecciona la medición de origen.", "error");
             return false;
         }
-        if (["Dimensión", "Tema", "Pregunta"].includes(w.ap_scope_type) && !w.ap_dimension) {
-            showNotification("Selecciona una dimensión.", "error");
+        if (["Tema", "Dimensión", "Pregunta"].includes(w.ap_scope_type) && !w.ap_topic) {
+            showNotification("Selecciona un tema.", "error");
             return false;
         }
-        if (w.ap_scope_type === "Tema" && !w.ap_topic) {
-            showNotification("Selecciona un tema.", "error");
+        if (w.ap_scope_type === "Dimensión" && !w.ap_dimension) {
+            showNotification("Selecciona una dimensión.", "error");
             return false;
         }
         if (w.ap_scope_type === "Pregunta" && !w.ap_question) {
@@ -1402,8 +1425,8 @@ async function submitWizardPlan() {
         ap_description: w.ap_description,
         ap_origin_survey: w.ap_origin_survey,
         ap_scope_type: w.ap_scope_type,
-        ap_dimension: w.ap_dimension,
         ap_topic: w.ap_topic,
+        ap_dimension: w.ap_dimension,
         ap_question: w.ap_question,
         ap_scope_label: w.ap_scope_label,
         ap_initial_score: w.ap_initial_score,
@@ -1720,82 +1743,72 @@ function bindEvents() {
 
     document.getElementById("btn-wizard-submit")?.addEventListener("click", submitWizardPlan);
 
-    // Sección 6: Al cambiar la medición se reinician Dimensión, Tema y Pregunta y se cargan los atados a esa medición
+    // Al cambiar la medición se reinician Tema, Dimensión y Pregunta y se cargan los de esa medición
     document.getElementById("wiz-survey")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_origin_survey = e.target.value || "";
-        w.ap_dimension = "";
-        w.ap_dimension_label = "";
         w.ap_topic = "";
         w.ap_topic_label = "";
+        w.ap_dimension = "";
+        w.ap_dimension_label = "";
         w.ap_question = "";
         w.ap_question_label = "";
         loadScopeCatalogForSurvey(w.ap_origin_survey);
     });
 
-    // Sección 6: Al cambiar tipo de alcance se reinician los selectores dependientes
+    // Al cambiar tipo de alcance se reinician los selectores dependientes (Tema -> Dimensión -> Pregunta)
     document.getElementById("wiz-scope-type")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_scope_type = e.target.value || "Medición";
+        w.ap_topic = "";
+        w.ap_topic_label = "";
         w.ap_dimension = "";
         w.ap_dimension_label = "";
-        w.ap_topic = "";
-        w.ap_topic_label = "";
         w.ap_question = "";
         w.ap_question_label = "";
 
-        const dimEl = document.getElementById("wiz-dimension");
-        if (dimEl) dimEl.value = "";
+        const topicEl = document.getElementById("wiz-topic");
+        if (topicEl) topicEl.value = "";
 
-        filterAndRenderTopicsSelect();
+        filterAndRenderDimensionsSelect();
         filterAndRenderQuestionsSelect();
         updateScopeSelectorsVisibility();
-        if (w.ap_scope_type === "Pregunta") {
-            reloadFilteredQuestionsFromBackend();
-        }
         refreshWizardInitialScore();
     });
 
-    // Sección 6: Al cambiar Dimensión se reinician Tema y Pregunta y se filtran por la dimensión elegida
-    document.getElementById("wiz-dimension")?.addEventListener("change", async (e) => {
-        const w = state.wizard;
-        w.ap_dimension = e.target.value || "";
-        w.ap_dimension_label = w.ap_dimension
-            ? findLabelById(w.scopeCatalog.dimensions || [], w.ap_dimension)
-            : "";
-        w.ap_topic = "";
-        w.ap_topic_label = "";
-        w.ap_question = "";
-        w.ap_question_label = "";
-
-        filterAndRenderTopicsSelect();
-        filterAndRenderQuestionsSelect();
-
-        if (w.ap_scope_type === "Pregunta") {
-            await reloadFilteredQuestionsFromBackend();
-        }
-        refreshWizardInitialScore();
-    });
-
-    // Sección 6: Al cambiar Tema se reinicia Pregunta y se actualiza su etiqueta dt_title
-    document.getElementById("wiz-topic")?.addEventListener("change", async (e) => {
+    // Al cambiar Tema (nivel superior) se abren y filtran las Dimensiones y Preguntas de ese Tema
+    document.getElementById("wiz-topic")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_topic = e.target.value || "";
         w.ap_topic_label = w.ap_topic
-            ? findLabelById(w.scopeCatalog.allTopics || w.scopeCatalog.topics || [], w.ap_topic)
+            ? findLabelById(w.scopeCatalog.allTopics || [], w.ap_topic)
+            : "";
+        w.ap_dimension = "";
+        w.ap_dimension_label = "";
+        w.ap_question = "";
+        w.ap_question_label = "";
+
+        filterAndRenderDimensionsSelect();
+        filterAndRenderQuestionsSelect();
+        updateScopeSelectorsVisibility();
+        refreshWizardInitialScore();
+    });
+
+    // Al cambiar Dimensión (hija de Tema) se reinicia y filtra Pregunta
+    document.getElementById("wiz-dimension")?.addEventListener("change", (e) => {
+        const w = state.wizard;
+        w.ap_dimension = e.target.value || "";
+        w.ap_dimension_label = w.ap_dimension
+            ? findLabelById(w.scopeCatalog.allDimensions || w.scopeCatalog.dimensions || [], w.ap_dimension)
             : "";
         w.ap_question = "";
         w.ap_question_label = "";
 
         filterAndRenderQuestionsSelect();
-
-        if (w.ap_scope_type === "Pregunta") {
-            await reloadFilteredQuestionsFromBackend();
-        }
         refreshWizardInitialScore();
     });
 
-    // Al seleccionar una pregunta se sincroniza su tema (dt_title) cuando aplica
+    // Al seleccionar una pregunta se sincronizan su Dimensión y Tema cuando aplica
     document.getElementById("wiz-question")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_question = e.target.value || "";
@@ -1808,14 +1821,14 @@ function bindEvents() {
                 w.ap_topic_label =
                     qObj.topic_label ||
                     findLabelById(w.scopeCatalog.allTopics || [], qObj.topic);
-            } else if (w.ap_topic && qObj.topic_label) {
-                w.ap_topic_label = qObj.topic_label;
             }
             if (!w.ap_dimension && qObj.dimension) {
                 w.ap_dimension = qObj.dimension;
                 w.ap_dimension_label =
                     qObj.dimension_label ||
-                    findLabelById(w.scopeCatalog.dimensions || [], qObj.dimension);
+                    findLabelById(w.scopeCatalog.allDimensions || [], qObj.dimension);
+            } else if (w.ap_dimension && qObj.dimension_label) {
+                w.ap_dimension_label = qObj.dimension_label;
             }
         } else {
             w.ap_question_label = "";

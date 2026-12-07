@@ -26,7 +26,7 @@ STANDARD_GOAL_STATUSES = [
     "Meta parcialmente alcanzada",
     "Meta no alcanzada",
 ]
-STANDARD_SCOPE_TYPES = ["Medición", "Dimensión", "Tema", "Pregunta"]
+STANDARD_SCOPE_TYPES = ["Medición", "Tema", "Dimensión", "Pregunta"]
 STANDARD_TASK_STATUSES = ["Pendiente", "En progreso", "Finalizada"]
 
 DEFAULT_SCALE_MIN = 1.0
@@ -549,7 +549,7 @@ def _fetch_dashboard_data(
     return {"kpis": kpis, "items": items}
 
 
-# Resuelve la etiqueta legible de alcance (dt_title para Dimensión/Tema y qn_statement para Pregunta)
+# Resuelve la etiqueta legible de alcance (dt_title para Tema/Dimensión y qn_statement para Pregunta)
 def _resolve_scope_display_label(
     origin_survey_name: str,
     scope_type: str,
@@ -560,149 +560,223 @@ def _resolve_scope_display_label(
     if scope_type == "Pregunta" and question:
         stmt = frappe.db.get_value("qp_IQ_Question", question, "qn_statement")
         return (stmt or question).strip()
-    if scope_type == "Tema" and topic:
-        t_title = frappe.db.get_value("qp_IQ_DemographicType", topic, "dt_title")
-        return (t_title or topic).strip()
     if scope_type == "Dimensión" and dimension:
         d_title = frappe.db.get_value("qp_IQ_DemographicType", dimension, "dt_title")
         return (d_title or dimension).strip()
+    if scope_type == "Tema" and topic:
+        t_title = frappe.db.get_value("qp_IQ_DemographicType", topic, "dt_title")
+        return (t_title or topic).strip()
     return origin_survey_name or "-"
 
 
-# Limpia el valor de un campo de Frappe y devuelve posibles IDs como texto simple (sin recursividad)
-def _extract_string_tokens(raw_val: Any) -> Set[str]:
+# Extrae posibles IDs de preguntas desde child tables, diccionarios o texto JSON (sin recursividad)
+def _extract_tokens_from_field(raw_val: Any) -> Set[str]:
+    tokens: Set[str] = set()
     if not raw_val:
-        return set()
+        return tokens
+
+    # Si el campo viene almacenado como texto o JSON (ej. lista/objeto serializado)
     if isinstance(raw_val, str):
         text = raw_val.strip()
-        return {text} if 0 < len(text) <= 140 else set()
+        if not text:
+            return tokens
+        if text[0] in ("[", "{"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if isinstance(item, str) and 0 < len(item.strip()) <= 140:
+                            tokens.add(item.strip())
+                        elif isinstance(item, dict):
+                            for k, v in item.items():
+                                if k not in _SYSTEM_ROW_FIELDS and isinstance(v, str):
+                                    t = v.strip()
+                                    if 0 < len(t) <= 140:
+                                        tokens.add(t)
+                    return tokens
+                if isinstance(parsed, dict):
+                    for k, v in parsed.items():
+                        if isinstance(k, str) and 0 < len(k.strip()) <= 140:
+                            tokens.add(k.strip())
+                        if isinstance(v, str) and 0 < len(v.strip()) <= 140:
+                            tokens.add(v.strip())
+                    return tokens
+            except Exception:
+                pass
+        if len(text) <= 140:
+            tokens.add(text)
+        return tokens
+
+    # Si el campo es una tabla hija (lista de Documentos o diccionarios)
     if isinstance(raw_val, (list, tuple, set)):
-        return {str(item).strip() for item in raw_val if item and len(str(item).strip()) <= 140}
-    return set()
+        for item in raw_val:
+            if isinstance(item, str):
+                t = item.strip()
+                if 0 < len(t) <= 140:
+                    tokens.add(t)
+            elif hasattr(item, "as_dict"):
+                row_dict = item.as_dict()
+                for field_name, cell_val in row_dict.items():
+                    if field_name not in _SYSTEM_ROW_FIELDS and isinstance(cell_val, str):
+                        t = cell_val.strip()
+                        if 0 < len(t) <= 140:
+                            tokens.add(t)
+            elif isinstance(item, dict):
+                for field_name, cell_val in item.items():
+                    if field_name not in _SYSTEM_ROW_FIELDS and isinstance(cell_val, str):
+                        t = cell_val.strip()
+                        if 0 < len(t) <= 140:
+                            tokens.add(t)
+
+    return tokens
 
 
-# Obtiene los IDs de preguntas directamente desde su_questions (qp_IQ_Survey) o tp_questions (qp_IQ_Template)
+# Obtiene los IDs de preguntas vinculadas a una medición (su_questions, tp_questions y Survey Response)
 def _get_survey_question_ids(survey_name: str) -> List[str]:
     if not survey_name or not frappe.db.exists("qp_IQ_Survey", survey_name):
         return []
 
-    survey_doc = frappe.get_doc("qp_IQ_Survey", survey_name)
-    rows = list(survey_doc.get("su_questions") or [])
-
-    template_id = (survey_doc.get("su_template") or "").strip()
-    if not rows and template_id and frappe.db.exists("qp_IQ_Template", template_id):
-        tmpl_doc = frappe.get_doc("qp_IQ_Template", template_id)
-        rows = list(tmpl_doc.get("tp_questions") or [])
-
     candidates: Set[str] = set()
-    for row in rows:
-        row_dict = row.as_dict() if hasattr(row, "as_dict") else dict(row)
-        for field_name, cell_val in row_dict.items():
-            if field_name not in _SYSTEM_ROW_FIELDS:
-                candidates.update(_extract_string_tokens(cell_val))
+    survey_doc = frappe.get_doc("qp_IQ_Survey", survey_name)
+
+    # 1. Preguntas directas de la medición (su_questions)
+    candidates.update(_extract_tokens_from_field(survey_doc.get("su_questions")))
+
+    # 2. Preguntas de la plantilla asociada (su_template -> tp_questions)
+    template_id = (survey_doc.get("su_template") or "").strip()
+    if template_id and frappe.db.exists("qp_IQ_Template", template_id):
+        tmpl_doc = frappe.get_doc("qp_IQ_Template", template_id)
+        candidates.update(_extract_tokens_from_field(tmpl_doc.get("tp_questions")))
+
+    # 3. Preguntas presentes en las respuestas registradas (Survey Response) de esa medición
+    su_name = (survey_doc.get("su_name") or survey_name).strip()
+    responses = frappe.get_all(
+        "Survey Response",
+        filters={"survey": ["in", [survey_name, su_name]]},
+        pluck="response_json",
+        ignore_permissions=True,
+    )
+    for resp_json in responses:
+        if not resp_json:
+            continue
+        try:
+            parsed = json.loads(resp_json)
+            if isinstance(parsed, dict):
+                for q_key in parsed.keys():
+                    if isinstance(q_key, str) and 0 < len(q_key.strip()) <= 140:
+                        candidates.add(q_key.strip())
+        except Exception:
+            continue
 
     if not candidates:
         return []
 
     matched = frappe.db.sql(
         "SELECT name FROM `tabqp_IQ_Question` WHERE name IN %(cands)s",
-        {"cands": list(candidates)},
+        {"cands": tuple(candidates)},
         as_dict=True,
     )
     return [r["name"] for r in matched if r.get("name")]
 
 
-# Arma los catálogos de dimensiones, temas y preguntas exclusivamente con las preguntas de la medición
-def _get_survey_linked_scope_data(survey_name: str, company: str) -> Dict[str, Any]:
+# Arma los catálogos con jerarquía Tema (superior) -> Dimensión -> Pregunta para las mediciones del cliente
+def _get_survey_linked_scope_data(survey_names: List[str], company: str) -> Dict[str, Any]:
     empty_result: Dict[str, Any] = {
-        "dimensions": [],
         "topics": [],
         "all_topics": [],
+        "dimensions": [],
+        "all_dimensions": [],
         "questions": [],
         "all_questions": [],
     }
 
-    question_ids = _get_survey_question_ids(survey_name)
-    if not question_ids:
+    question_id_set: Set[str] = set()
+    for s_name in survey_names:
+        if s_name:
+            question_id_set.update(_get_survey_question_ids(s_name))
+
+    if not question_id_set:
         return empty_result
 
+    # Filtramos qn_status solo si la columna existe en el esquema del sitio
+    status_clause = ""
+    if frappe.db.has_column("qp_IQ_Question", "qn_status"):
+        status_clause = "AND IFNULL(q.qn_status, 'Activa') NOT IN ('Archivada', 'Eliminada')"
+
     q_rows = frappe.db.sql(
-        """
+        f"""
         SELECT
             q.name AS id,
             COALESCE(NULLIF(TRIM(q.qn_statement), ''), q.name) AS label,
-            q.qn_demographic AS dimension,
-            COALESCE(NULLIF(TRIM(dtd.dt_title), ''), q.qn_demographic) AS dimension_label,
             q.qp_topic AS topic,
             COALESCE(NULLIF(TRIM(dtt.dt_title), ''), q.qp_topic) AS topic_label,
-            q.qp_is_public AS is_public,
-            q.qn_owner AS owner
+            q.qn_demographic AS dimension,
+            COALESCE(NULLIF(TRIM(dtd.dt_title), ''), q.qn_demographic) AS dimension_label
         FROM `tabqp_IQ_Question` q
-        LEFT JOIN `tabqp_IQ_DemographicType` dtd ON dtd.name = q.qn_demographic
         LEFT JOIN `tabqp_IQ_DemographicType` dtt ON dtt.name = q.qp_topic
+        LEFT JOIN `tabqp_IQ_DemographicType` dtd ON dtd.name = q.qn_demographic
         WHERE q.name IN %(q_ids)s
-          AND IFNULL(q.qn_status, 'Activa') NOT IN ('Archivada', 'Eliminada')
+          {status_clause}
         ORDER BY q.modified DESC
         """,
-        {"q_ids": question_ids},
+        {"q_ids": tuple(question_id_set)},
         as_dict=True,
     )
 
-    dimensions_by_id: Dict[str, str] = {}
     topics_by_id: Dict[str, str] = {}
-    topic_dimensions_map: Dict[str, Set[str]] = {}
+    dimensions_by_id: Dict[str, str] = {}
+    dimension_topics_map: Dict[str, Set[str]] = {}
     all_questions: List[Dict[str, Any]] = []
 
     for r in q_rows:
         q_id = (r.get("id") or "").strip()
         if not q_id:
             continue
-        dim_id = (r.get("dimension") or "").strip()
-        dim_label = (r.get("dimension_label") or dim_id).strip()
         top_id = (r.get("topic") or "").strip()
         top_label = (r.get("topic_label") or top_id).strip()
+        dim_id = (r.get("dimension") or "").strip()
+        dim_label = (r.get("dimension_label") or dim_id).strip()
 
-        if dim_id:
-            dimensions_by_id[dim_id] = dim_label
         if top_id:
             topics_by_id[top_id] = top_label
-            if dim_id:
-                topic_dimensions_map.setdefault(top_id, set()).add(dim_id)
+        if dim_id:
+            dimensions_by_id[dim_id] = dim_label
+            if top_id:
+                dimension_topics_map.setdefault(dim_id, set()).add(top_id)
 
         all_questions.append(
             {
                 "id": q_id,
                 "label": (r.get("label") or q_id).strip(),
-                "dimension": dim_id,
-                "dimension_label": dim_label,
                 "topic": top_id,
                 "topic_label": top_label,
-                "is_public": cint(r.get("is_public")),
-                "owner": r.get("owner") or "",
+                "dimension": dim_id,
+                "dimension_label": dim_label,
             }
         )
 
-    dimensions_list = sorted(
-        [{"id": d_id, "label": d_lbl} for d_id, d_lbl in dimensions_by_id.items()],
+    all_topics_list = sorted(
+        [{"id": t_id, "label": t_lbl} for t_id, t_lbl in topics_by_id.items()],
         key=lambda x: (x["label"] or "").lower(),
     )
 
-    all_topics_list = sorted(
+    all_dimensions_list = sorted(
         [
             {
-                "id": t_id,
-                "label": t_lbl,
-                "dimensions": sorted(list(topic_dimensions_map.get(t_id, set()))),
+                "id": d_id,
+                "label": d_lbl,
+                "topics": sorted(list(dimension_topics_map.get(d_id, set()))),
             }
-            for t_id, t_lbl in topics_by_id.items()
+            for d_id, d_lbl in dimensions_by_id.items()
         ],
         key=lambda x: (x["label"] or "").lower(),
     )
 
     return {
-        "dimensions": dimensions_list,
         "topics": all_topics_list,
         "all_topics": all_topics_list,
+        "dimensions": all_dimensions_list,
+        "all_dimensions": all_dimensions_list,
         "questions": all_questions,
         "all_questions": all_questions,
     }
@@ -780,7 +854,6 @@ def _calculate_survey_scope_average(
     # Mapeamos los títulos de demográficos para agrupar por dt_title igual que en los gráficos generales
     demo_types = frappe.get_all(
         "qp_IQ_DemographicType",
-        filters={"dt_object_type": ["in", ["Dimension", "Tema", "Pregunta"]]},
         fields=["name", "dt_title"],
         ignore_permissions=True,
     )
@@ -804,16 +877,23 @@ def _calculate_survey_scope_average(
 
         if scope_type == "Medición":
             target_questions.add(q_id)
-        elif scope_type == "Dimensión":
-            q_dim = (q.qn_demographic or "").strip()
-            q_dim_title = demo_title_map.get(q_dim, "")
-            if q_dim == dimension or (target_dim_title and q_dim_title == target_dim_title):
-                target_questions.add(q_id)
         elif scope_type == "Tema":
             q_topic = (q.qp_topic or "").strip()
             q_topic_title = demo_title_map.get(q_topic, "")
             if q_topic == topic or (target_topic_title and q_topic_title == target_topic_title):
                 target_questions.add(q_id)
+        elif scope_type == "Dimensión":
+            q_dim = (q.qn_demographic or "").strip()
+            q_dim_title = demo_title_map.get(q_dim, "")
+            match_dim = q_dim == dimension or (target_dim_title and q_dim_title == target_dim_title)
+            if match_dim:
+                if topic or target_topic_title:
+                    q_topic = (q.qp_topic or "").strip()
+                    q_topic_title = demo_title_map.get(q_topic, "")
+                    if q_topic == topic or (target_topic_title and q_topic_title == target_topic_title):
+                        target_questions.add(q_id)
+                else:
+                    target_questions.add(q_id)
         elif scope_type == "Pregunta":
             if q_id == question:
                 target_questions.add(q_id)
@@ -941,54 +1021,59 @@ def get_survey_scope_options(
     topic: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Obtiene los catálogos del Paso 2 (Alcance) estrictamente atados a la medición seleccionada (`survey_name`):
-    - Dimensiones: `qp_IQ_DemographicType` vinculados a la medición, mostrando `dt_title`.
-    - Temas: `qp_IQ_DemographicType` vinculados a la medición (y filtrados por dimensión si aplica), mostrando `dt_title`.
-    - Preguntas: `qp_IQ_Question` vinculadas a la medición, filtradas por dimensión y tema cuando se seleccionan, mostrando `qn_statement`.
+    Obtiene los catálogos del Paso 2 (Alcance) con jerarquía Tema (superior) -> Dimensión -> Pregunta
+    para la medición seleccionada del cliente (o todas sus mediciones si no se envía una).
     """
     company = _require_active_company()
     survey_id = (survey_name or "").strip()
-    if not survey_id:
+
+    if survey_id:
+        survey_owner = frappe.db.get_value("qp_IQ_Survey", survey_id, "su_owner")
+        if survey_owner and survey_owner != company:
+            frappe.throw(_("No tienes permisos sobre esta medición."), frappe.PermissionError)
+        target_surveys = [survey_id]
+    else:
+        target_surveys = [s["id"] for s in _get_company_finalized_surveys(company) if s.get("id")]
+
+    if not target_surveys:
         return {
-            "dimensions": [],
             "topics": [],
             "all_topics": [],
+            "dimensions": [],
+            "all_dimensions": [],
             "questions": [],
             "all_questions": [],
         }
 
-    survey_owner = frappe.db.get_value("qp_IQ_Survey", survey_id, "su_owner")
-    if survey_owner and survey_owner != company:
-        frappe.throw(_("No tienes permisos sobre esta medición."), frappe.PermissionError)
-
-    scope_data = _get_survey_linked_scope_data(survey_name=survey_id, company=company)
-    dimensions = scope_data.get("dimensions") or []
+    scope_data = _get_survey_linked_scope_data(survey_names=target_surveys, company=company)
     all_topics = scope_data.get("all_topics") or []
+    all_dimensions = scope_data.get("all_dimensions") or []
     all_questions = scope_data.get("all_questions") or []
 
-    dim_filter = (dimension or "").strip()
     topic_filter = (topic or "").strip()
+    dim_filter = (dimension or "").strip()
 
-    if dim_filter:
-        filtered_topics = [
-            t
-            for t in all_topics
-            if not t.get("dimensions") or dim_filter in t.get("dimensions", [])
+    # Filtramos las dimensiones estrictamente según el tema seleccionado
+    if topic_filter:
+        dimensions = [
+            d
+            for d in all_dimensions
+            if isinstance(d.get("topics"), list) and topic_filter in d.get("topics", [])
         ]
-        topics = filtered_topics if filtered_topics else all_topics
     else:
-        topics = all_topics
+        dimensions = all_dimensions
 
     filtered_questions = all_questions
-    if dim_filter:
-        filtered_questions = [q for q in filtered_questions if q.get("dimension") == dim_filter]
     if topic_filter:
         filtered_questions = [q for q in filtered_questions if q.get("topic") == topic_filter]
+    if dim_filter:
+        filtered_questions = [q for q in filtered_questions if q.get("dimension") == dim_filter]
 
     return {
-        "dimensions": dimensions,
-        "topics": topics,
+        "topics": all_topics,
         "all_topics": all_topics,
+        "dimensions": dimensions,
+        "all_dimensions": all_dimensions,
         "questions": filtered_questions,
         "all_questions": all_questions,
     }
@@ -1026,28 +1111,11 @@ def _compute_official_score(
             "message": no_score_msg,
         }
 
-    resolved_dim = (dimension or "").strip()
     resolved_topic = (topic or "").strip()
+    resolved_dim = (dimension or "").strip()
     resolved_question = (question or "").strip()
 
-    if scope_type in ("Dimensión", "Tema", "Pregunta") and resolved_dim:
-        if not frappe.db.exists("qp_IQ_DemographicType", resolved_dim):
-            return {
-                "has_score": False,
-                "initial_score": None,
-                "scale_min": DEFAULT_SCALE_MIN,
-                "scale_max": DEFAULT_SCALE_MAX,
-                "scope_label": "",
-                "dimension": resolved_dim,
-                "dimension_label": "",
-                "topic": resolved_topic,
-                "topic_label": "",
-                "question": resolved_question,
-                "question_label": "",
-                "message": no_score_msg,
-            }
-
-    if scope_type == "Tema" and resolved_topic:
+    if scope_type in ("Tema", "Dimensión", "Pregunta") and resolved_topic:
         if not frappe.db.exists("qp_IQ_DemographicType", resolved_topic):
             return {
                 "has_score": False,
@@ -1064,14 +1132,8 @@ def _compute_official_score(
                 "message": no_score_msg,
             }
 
-    if scope_type == "Pregunta" and resolved_question:
-        q_row = frappe.db.get_value(
-            "qp_IQ_Question",
-            resolved_question,
-            ["name", "qn_status", "qn_nps_min", "qn_nps_max", "qn_demographic", "qp_topic", "qn_statement"],
-            as_dict=True,
-        )
-        if not q_row or q_row.get("qn_status") in ("Archivada", "Eliminada"):
+    if scope_type == "Dimensión" and resolved_dim:
+        if not frappe.db.exists("qp_IQ_DemographicType", resolved_dim):
             return {
                 "has_score": False,
                 "initial_score": None,
@@ -1086,19 +1148,47 @@ def _compute_official_score(
                 "question_label": "",
                 "message": no_score_msg,
             }
-        if not resolved_dim and q_row.get("qn_demographic"):
-            resolved_dim = (q_row.get("qn_demographic") or "").strip()
+
+    if scope_type == "Pregunta" and resolved_question:
+        q_fields = ["name", "qn_demographic", "qp_topic", "qn_statement"]
+        has_status_col = frappe.db.has_column("qp_IQ_Question", "qn_status")
+        if has_status_col:
+            q_fields.append("qn_status")
+
+        q_row = frappe.db.get_value(
+            "qp_IQ_Question",
+            resolved_question,
+            q_fields,
+            as_dict=True,
+        )
+        if not q_row or (has_status_col and q_row.get("qn_status") in ("Archivada", "Eliminada")):
+            return {
+                "has_score": False,
+                "initial_score": None,
+                "scale_min": DEFAULT_SCALE_MIN,
+                "scale_max": DEFAULT_SCALE_MAX,
+                "scope_label": "",
+                "dimension": resolved_dim,
+                "dimension_label": "",
+                "topic": resolved_topic,
+                "topic_label": "",
+                "question": resolved_question,
+                "question_label": "",
+                "message": no_score_msg,
+            }
         if not resolved_topic and q_row.get("qp_topic"):
             resolved_topic = (q_row.get("qp_topic") or "").strip()
+        if not resolved_dim and q_row.get("qn_demographic"):
+            resolved_dim = (q_row.get("qn_demographic") or "").strip()
 
-    dimension_label = (
-        (frappe.db.get_value("qp_IQ_DemographicType", resolved_dim, "dt_title") or resolved_dim).strip()
-        if resolved_dim
-        else ""
-    )
     topic_label = (
         (frappe.db.get_value("qp_IQ_DemographicType", resolved_topic, "dt_title") or resolved_topic).strip()
         if resolved_topic
+        else ""
+    )
+    dimension_label = (
+        (frappe.db.get_value("qp_IQ_DemographicType", resolved_dim, "dt_title") or resolved_dim).strip()
+        if resolved_dim
         else ""
     )
     question_label = (
@@ -1222,8 +1312,8 @@ def _recalculate_plan_task_counters(doc) -> None:
 def save_action_plan(payload: Any) -> Dict[str, Any]:
     """
     Crea o actualiza un plan en `qp_IQ_ActionPlan` y sus acciones en `qp_IQ_ActionPlanTask`
-    validando que la empresa y los contactos (`custom_company`) pertenezcan a la sesión
-    y resolviendo el enlace de `ap_category` hacia `qp_IQ_TemplateCategory`.
+    validando la jerarquía Tema -> Dimensión -> Pregunta, la pertenencia a la empresa
+    y el enlace de `ap_category` hacia `qp_IQ_TemplateCategory`.
     """
     company = _require_active_company()
 
@@ -1271,28 +1361,32 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
     if resp_company != company:
         frappe.throw(_("El responsable seleccionado no pertenece a la empresa activa."), frappe.PermissionError)
 
-    # Paso 2: Alcance (Sección 6: Tema no es obligatorio cuando el alcance es Pregunta y no tiene Tema asociado)
+    # Paso 2: Alcance (jerarquía Tema -> Dimensión -> Pregunta)
     doc.ap_origin_survey = (data.get("ap_origin_survey") or "").strip()
     doc.ap_scope_type = (data.get("ap_scope_type") or "Medición").strip()
-    doc.ap_dimension = (data.get("ap_dimension") or "").strip() or None
     doc.ap_topic = (data.get("ap_topic") or "").strip() or None
+    doc.ap_dimension = (data.get("ap_dimension") or "").strip() or None
     doc.ap_question = (data.get("ap_question") or "").strip() or None
 
     if not doc.ap_origin_survey:
         frappe.throw(_("Selecciona la medición de origen."))
 
-    if doc.ap_scope_type in ("Dimensión", "Tema", "Pregunta") and not doc.ap_dimension:
-        frappe.throw(_("Selecciona la dimensión del alcance."))
-
-    if doc.ap_scope_type == "Tema" and not doc.ap_topic:
+    if doc.ap_scope_type in ("Tema", "Dimensión", "Pregunta") and not doc.ap_topic:
         frappe.throw(_("Selecciona el tema del alcance."))
+
+    if doc.ap_scope_type == "Dimensión" and not doc.ap_dimension:
+        frappe.throw(_("Selecciona la dimensión del alcance."))
 
     if doc.ap_scope_type == "Pregunta":
         if not doc.ap_question:
             frappe.throw(_("Selecciona la pregunta del alcance."))
-        question_topic = frappe.db.get_value("qp_IQ_Question", doc.ap_question, "qp_topic")
-        if not doc.ap_topic and question_topic:
-            doc.ap_topic = question_topic
+        q_meta = frappe.db.get_value(
+            "qp_IQ_Question", doc.ap_question, ["qp_topic", "qn_demographic"], as_dict=True
+        ) or {}
+        if not doc.ap_topic and q_meta.get("qp_topic"):
+            doc.ap_topic = q_meta.get("qp_topic")
+        if not doc.ap_dimension and q_meta.get("qn_demographic"):
+            doc.ap_dimension = q_meta.get("qn_demographic")
 
     # Sección 6 y 12: Validar que exista puntaje disponible para el alcance elegido
     score_check = _compute_official_score(

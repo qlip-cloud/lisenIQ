@@ -5,7 +5,9 @@ const DEBOUNCE_DELAY_MS = 300;
 const DEFAULT_SCALE_MIN = 1;
 const DEFAULT_SCALE_MAX = 5;
 const NO_SCORE_MESSAGE =
-    "No hay un resultado disponible para este elemento en la medición seleccionada. Elige otro alcance o verifica los resultados.";
+    "No hay un resultado disponible para este elemento en la medición seleccionada. Puedes elegir otro alcance, usar una meta cualitativa o dejarla sin meta.";
+
+let scopeRequestSeq = 0;
 
 const state = {
     activeView: "dashboard",
@@ -27,6 +29,7 @@ const state = {
         priorities: [],
         scope_types: [],
         task_statuses: [],
+        goal_types: ["Cuantitativa", "Cualitativa"],
         responsibles: [],
         surveys: [],
         years: [],
@@ -55,30 +58,34 @@ const state = {
         ap_start_date: "",
         ap_target_date: "",
         ap_origin_survey: "",
-        ap_scope_type: "Medición",
-        ap_dimension: "",
-        ap_dimension_label: "",
+        ap_scope_type: "",
         ap_topic: "",
         ap_topic_label: "",
+        ap_dimension: "",
+        ap_dimension_label: "",
         ap_question: "",
         ap_question_label: "",
         ap_scope_label: "",
         has_valid_score: true,
         score_error_message: "",
+        ap_goal_type: "",
+        ap_qualitative_goal: "",
         ap_initial_score: 0,
         ap_target_score: 4.5,
         ap_scale_min: DEFAULT_SCALE_MIN,
         ap_scale_max: DEFAULT_SCALE_MAX,
         tasks: [],
         scopeCatalog: {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         },
     },
     currentDetail: null,
+    openNoteTaskNames: new Set(),
 };
 
 // Escapa caracteres HTML para prevenir XSS
@@ -90,6 +97,15 @@ function escapeHtml(value) {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#039;");
+}
+
+// Normaliza texto sin tildes para búsquedas rápidas de responsables
+function normalizeSearchText(str) {
+    return String(str || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim();
 }
 
 // Retrasa la ejecución de una función para entradas de búsqueda
@@ -254,6 +270,72 @@ function formatScoreValue(val) {
     return num.toFixed(2);
 }
 
+// Calcula el incremento en puntos y porcentaje respecto al resultado actual
+function formatIncrementWithPct(initialScore, targetScore) {
+    const initial = Number(initialScore || 0);
+    const target = Number(targetScore || 0);
+    const diff = Number((target - initial).toFixed(2));
+    const sign = diff >= 0 ? "+" : "";
+    const diffStr = `${sign}${diff.toFixed(2)}`;
+    if (initial > 0) {
+        const pct = ((target - initial) / initial) * 100;
+        const pctSign = pct >= 0 ? "+" : "";
+        return {
+            diff,
+            diffStr,
+            pctStr: `${pctSign}${pct.toFixed(1)}%`,
+            combined: `${diffStr} (${pctSign}${pct.toFixed(1)}%)`,
+        };
+    }
+    return {
+        diff,
+        diffStr,
+        pctStr: "0.0%",
+        combined: `${diffStr} (0.0%)`,
+    };
+}
+
+// Construye las opciones filtradas de responsables para el buscador escribible
+function renderResponsibleDropdown(dropdownEl, queryText, selectedId) {
+    if (!dropdownEl) return;
+    const responsibles = state.filterOptions.responsibles || [];
+    const normQuery = normalizeSearchText(queryText);
+
+    const filtered = normQuery
+        ? responsibles.filter(
+              (r) =>
+                  normalizeSearchText(r.label).includes(normQuery) ||
+                  normalizeSearchText(r.id).includes(normQuery)
+          )
+        : responsibles;
+
+    if (filtered.length === 0) {
+        dropdownEl.innerHTML = `<div class="ap-combobox-empty">Sin coincidencias</div>`;
+    } else {
+        dropdownEl.innerHTML = filtered
+            .slice(0, 40)
+            .map(
+                (r) => `
+                    <div
+                        class="ap-combobox-option ${r.id === selectedId ? "active" : ""}"
+                        data-resp-id="${escapeHtml(r.id)}"
+                        data-resp-label="${escapeHtml(r.label)}">
+                        ${escapeHtml(r.label)}
+                    </div>
+                `
+            )
+            .join("");
+    }
+    dropdownEl.classList.remove("d-none");
+}
+
+// Cierra todos los listados desplegables de responsables abiertos
+function closeAllResponsibleDropdowns() {
+    document.querySelectorAll(".ap-combobox-dropdown").forEach((el) => {
+        el.classList.add("d-none");
+    });
+}
+
 // Inicializa las listas desplegables de filtros, asistente y detalle desde los catálogos del backend
 function renderFilterCatalogs() {
     const opts = state.filterOptions;
@@ -267,8 +349,7 @@ function renderFilterCatalogs() {
 
     populateSelect("wiz-category", opts.categories, null);
     populateSelect("wiz-priority", opts.priorities, null);
-    populateSelect("wiz-scope-type", opts.scope_types, null);
-    populateSelect("wiz-responsible", opts.responsibles, "Seleccionar responsable...");
+    populateSelect("wiz-scope-type", opts.scope_types, "Sin especificar (opcional)");
     populateSelect("wiz-survey", opts.surveys, "Seleccionar medición...");
 
     const detStatusItems = (opts.statuses || []).map((st) => {
@@ -350,7 +431,7 @@ function hasActiveFilters() {
     return Object.values(state.filters).some((v) => String(v || "").trim() !== "");
 }
 
-// Renderiza las filas de la tabla principal incluyendo la columna Alcance (Punto 7 / Sección 5.1)
+// Renderiza las filas de la tabla principal incluyendo la columna Alcance
 function renderPlansTable() {
     const tbody = document.getElementById("ap-table-body");
     const tableContainer = document.getElementById("ap-table-container");
@@ -388,7 +469,7 @@ function renderPlansTable() {
             const docname = escapeHtml(plan.name);
             const planName = escapeHtml(plan.ap_name || plan.name);
             const surveyName = escapeHtml(plan.origin_survey_name || "-");
-            const scopeType = escapeHtml(plan.ap_scope_type || "Medición");
+            const scopeType = escapeHtml(plan.ap_scope_type || "General");
             const scopeLabel = escapeHtml(plan.ap_scope_label || "-");
             const responsibleName = escapeHtml(plan.responsible_name || "-");
             const rawCategoryLabel =
@@ -523,7 +604,7 @@ function getTodayIso() {
     return new Date().toISOString().split("T")[0];
 }
 
-// Inicializa el Wizard en modo creación con estado inicial Borrador (Punto 1 / HU-01)
+// Inicializa el Wizard en modo creación (alcance opcional, meta opcional)
 function openWizardForCreate() {
     const opts = state.filterOptions;
     const defaultCategory = getOptionId(opts.categories[0]);
@@ -540,21 +621,27 @@ function openWizardForCreate() {
         ap_category: defaultCategory,
         ap_objective: "",
         ap_description: "",
-        ap_priority: getOptionId((opts.priorities || []).find((pr) => getOptionId(pr) === "Media") || (opts.priorities || [])[0]) || "Media",
+        ap_priority:
+            getOptionId(
+                (opts.priorities || []).find((pr) => getOptionId(pr) === "Media") ||
+                    (opts.priorities || [])[0]
+            ) || "Media",
         ap_responsible: defaultResp,
         ap_start_date: today,
         ap_target_date: today,
         ap_origin_survey: defaultSurvey,
-        ap_scope_type: getOptionId(opts.scope_types[0]) || "Medición",
-        ap_dimension: "",
-        ap_dimension_label: "",
+        ap_scope_type: "",
         ap_topic: "",
         ap_topic_label: "",
+        ap_dimension: "",
+        ap_dimension_label: "",
         ap_question: "",
         ap_question_label: "",
         ap_scope_label: "",
         has_valid_score: true,
         score_error_message: "",
+        ap_goal_type: "",
+        ap_qualitative_goal: "",
         ap_initial_score: 0,
         ap_target_score: 4.5,
         ap_scale_min: DEFAULT_SCALE_MIN,
@@ -562,15 +649,18 @@ function openWizardForCreate() {
         tasks: [
             {
                 apt_title: "",
+                apt_expected_result: "",
+                apt_required_support: "",
                 apt_responsible: defaultResp,
                 apt_due_date: today,
                 apt_status: getOptionId(opts.task_statuses[0]) || "Pendiente",
             },
         ],
         scopeCatalog: {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         },
@@ -584,13 +674,7 @@ function openWizardForCreate() {
     if (submitLbl) submitLbl.textContent = "Crear Plan";
 
     syncWizardInputsFromState();
-    if (defaultSurvey) {
-        loadScopeCatalogForSurvey(defaultSurvey);
-    } else {
-        populateSelect("wiz-dimension", [], "Seleccionar dimensión...", false);
-        populateSelect("wiz-topic", [], "Seleccionar tema...", false);
-        populateSelect("wiz-question", [], "Selecciona pregunta", false);
-    }
+    loadScopeCatalogForSurvey(defaultSurvey);
     setWizardStep(1);
     switchView("wizard");
 }
@@ -600,6 +684,12 @@ function openWizardForEdit(plan) {
     if (!plan) return;
     const defaultCategory = getOptionId(state.filterOptions.categories[0]);
     const resolvedCat = resolveCategoryValue(plan.ap_category) || defaultCategory;
+
+    let inferredGoalType = plan.ap_goal_type || "";
+    if (!inferredGoalType) {
+        if (plan.ap_qualitative_goal) inferredGoalType = "Cualitativa";
+        else if (Number(plan.ap_target_score || 0) > 0) inferredGoalType = "Cuantitativa";
+    }
 
     state.wizard = {
         step: 1,
@@ -615,16 +705,18 @@ function openWizardForEdit(plan) {
         ap_start_date: plan.ap_start_date || getTodayIso(),
         ap_target_date: plan.ap_target_date || getTodayIso(),
         ap_origin_survey: plan.ap_origin_survey || "",
-        ap_scope_type: plan.ap_scope_type || "Medición",
-        ap_dimension: plan.ap_dimension || "",
-        ap_dimension_label: plan.dimension_label || "",
+        ap_scope_type: plan.ap_scope_type || "",
         ap_topic: plan.ap_topic || "",
         ap_topic_label: plan.topic_label || "",
+        ap_dimension: plan.ap_dimension || "",
+        ap_dimension_label: plan.dimension_label || "",
         ap_question: plan.ap_question || "",
         ap_question_label: plan.question_label || "",
         ap_scope_label: plan.ap_scope_label || "",
         has_valid_score: true,
         score_error_message: "",
+        ap_goal_type: inferredGoalType,
+        ap_qualitative_goal: plan.ap_qualitative_goal || "",
         ap_initial_score: Number(plan.ap_initial_score ?? 0),
         ap_target_score: Number(plan.ap_target_score ?? 4.5),
         ap_scale_min: Number(plan.ap_scale_min ?? DEFAULT_SCALE_MIN),
@@ -633,15 +725,18 @@ function openWizardForEdit(plan) {
             Array.isArray(plan.tasks) && plan.tasks.length > 0
                 ? plan.tasks.map((t) => ({
                       apt_title: t.apt_title || "",
+                      apt_expected_result: t.apt_expected_result || "",
+                      apt_required_support: t.apt_required_support || "",
                       apt_responsible: t.apt_responsible || plan.ap_responsible || "",
                       apt_due_date: t.apt_due_date || plan.ap_target_date || getTodayIso(),
                       apt_status: t.apt_status || "Pendiente",
                   }))
                 : [],
         scopeCatalog: {
-            dimensions: [],
             topics: [],
             allTopics: [],
+            dimensions: [],
+            allDimensions: [],
             questions: [],
             allQuestions: [],
         },
@@ -655,9 +750,7 @@ function openWizardForEdit(plan) {
     if (submitLbl) submitLbl.textContent = "Guardar Cambios";
 
     syncWizardInputsFromState();
-    if (state.wizard.ap_origin_survey) {
-        loadScopeCatalogForSurvey(state.wizard.ap_origin_survey);
-    }
+    loadScopeCatalogForSurvey(state.wizard.ap_origin_survey);
     setWizardStep(1);
     switchView("wizard");
 }
@@ -676,112 +769,162 @@ function syncWizardInputsFromState() {
     setVal("wiz-description", w.ap_description);
     setVal("wiz-priority", w.ap_priority);
     setVal("wiz-responsible", w.ap_responsible);
+    setVal(
+        "wiz-responsible-search",
+        w.ap_responsible ? findLabelById(state.filterOptions.responsibles, w.ap_responsible) : ""
+    );
     setVal("wiz-start-date", w.ap_start_date);
     setVal("wiz-target-date", w.ap_target_date);
     setVal("wiz-survey", w.ap_origin_survey);
     setVal("wiz-scope-type", w.ap_scope_type);
+    setVal("wiz-goal-type", w.ap_goal_type);
+    setVal("wiz-qualitative-goal", w.ap_qualitative_goal);
     setVal("wiz-target-score", w.ap_target_score);
 
     updateScopeSelectorsVisibility();
+    updateGoalTypeVisibility();
     renderWizardGoalPreview();
     renderWizardTasksTable();
 }
 
-// Habilita y muestra los selectores de Dimensión, Tema y Pregunta según el tipo de alcance (Sección 6)
+// Muestra y habilita Tema (nivel superior), Dimensión (hija de Tema) y Pregunta según el tipo de alcance
 function updateScopeSelectorsVisibility() {
-    const scopeType = state.wizard.ap_scope_type;
+    const w = state.wizard;
+    const scopeType = w.ap_scope_type;
     const rowDimTopic = document.getElementById("wiz-scope-dim-topic-row");
-    const grpDim = document.getElementById("wiz-dimension-group");
     const grpTopic = document.getElementById("wiz-topic-group");
+    const grpDim = document.getElementById("wiz-dimension-group");
     const grpQuestion = document.getElementById("wiz-question-group");
-    const topicReqMark = document.getElementById("wiz-topic-req");
-    const dimSelect = document.getElementById("wiz-dimension");
+    const dimReqMark = document.getElementById("wiz-dimension-req");
     const topicSelect = document.getElementById("wiz-topic");
+    const dimSelect = document.getElementById("wiz-dimension");
     const questionSelect = document.getElementById("wiz-question");
 
-    const showDim = ["Dimensión", "Tema", "Pregunta"].includes(scopeType);
-    const showTopic = ["Tema", "Pregunta"].includes(scopeType);
+    const showTopic = ["Tema", "Dimensión", "Pregunta"].includes(scopeType);
+    const showDim = ["Dimensión", "Pregunta"].includes(scopeType);
     const showQuestion = scopeType === "Pregunta";
+    const hasTopic = Boolean(w.ap_topic);
 
-    if (rowDimTopic) rowDimTopic.classList.toggle("d-none", !showDim);
-    if (grpDim) grpDim.classList.toggle("d-none", !showDim);
+    if (rowDimTopic) rowDimTopic.classList.toggle("d-none", !showTopic);
     if (grpTopic) grpTopic.classList.toggle("d-none", !showTopic);
+    if (grpDim) grpDim.classList.toggle("d-none", !showDim);
     if (grpQuestion) grpQuestion.classList.toggle("d-none", !showQuestion);
 
-    if (topicReqMark) {
-        topicReqMark.classList.toggle("d-none", scopeType !== "Tema");
+    if (dimReqMark) {
+        dimReqMark.classList.toggle("d-none", scopeType !== "Dimensión");
     }
 
-    if (dimSelect) dimSelect.disabled = !showDim;
     if (topicSelect) topicSelect.disabled = !showTopic;
-    if (questionSelect) questionSelect.disabled = !showQuestion;
+    if (dimSelect) dimSelect.disabled = !showDim || !hasTopic;
+    if (questionSelect) questionSelect.disabled = !showQuestion || !hasTopic;
 }
 
-// Filtra los temas mostrados en #wiz-topic según la medición y la dimensión seleccionadas
-function filterAndRenderTopicsSelect() {
+// Sincroniza la tarjeta activa y muestra el bloque correspondiente (Cuantitativa, Cualitativa o Sin meta)
+function updateGoalTypeVisibility() {
+    const goalType = state.wizard.ap_goal_type || "";
+    const hiddenInput = document.getElementById("wiz-goal-type");
+    if (hiddenInput) hiddenInput.value = goalType;
+
+    document.querySelectorAll("#wiz-goal-type-cards .ap-goal-type-card").forEach((card) => {
+        const isSelected = (card.dataset.goalType || "") === goalType;
+        card.classList.toggle("active", isSelected);
+        card.setAttribute("aria-checked", isSelected ? "true" : "false");
+    });
+
+    document.getElementById("wiz-goal-quant-section")?.classList.toggle("d-none", goalType !== "Cuantitativa");
+    document.getElementById("wiz-goal-qual-section")?.classList.toggle("d-none", goalType !== "Cualitativa");
+    document.getElementById("wiz-goal-none-banner")?.classList.toggle("d-none", goalType !== "");
+}
+
+// Filtra las dimensiones mostradas en #wiz-dimension estrictamente según el Tema seleccionado
+function filterAndRenderDimensionsSelect() {
     const w = state.wizard;
-    const allTopics = w.scopeCatalog.allTopics || w.scopeCatalog.topics || [];
+    const allDimensions = w.scopeCatalog.allDimensions || [];
+    const dimEl = document.getElementById("wiz-dimension");
 
-    let filteredTopics = allTopics;
-    if (w.ap_dimension) {
-        const byDim = allTopics.filter(
-            (t) =>
-                !Array.isArray(t.dimensions) ||
-                t.dimensions.length === 0 ||
-                t.dimensions.includes(w.ap_dimension)
-        );
-        filteredTopics = byDim.length > 0 ? byDim : allTopics;
+    if (!w.ap_topic) {
+        w.scopeCatalog.dimensions = [];
+        w.ap_dimension = "";
+        w.ap_dimension_label = "";
+        populateSelect("wiz-dimension", [], "Selecciona primero un tema...", false);
+        if (dimEl) {
+            dimEl.value = "";
+            dimEl.disabled = true;
+        }
+        return;
     }
-    w.scopeCatalog.topics = filteredTopics;
 
-    const topicPlaceholder =
-        w.ap_scope_type === "Pregunta"
-            ? "Todos los temas / Sin tema..."
-            : "Seleccionar tema...";
+    const filteredDims = allDimensions.filter(
+        (d) => Array.isArray(d.topics) && d.topics.includes(w.ap_topic)
+    );
+    w.scopeCatalog.dimensions = filteredDims;
 
-    populateSelect("wiz-topic", filteredTopics, topicPlaceholder, false);
+    let dimPlaceholder = "Seleccionar dimensión...";
+    if (w.ap_scope_type === "Pregunta") {
+        dimPlaceholder =
+            filteredDims.length > 0
+                ? "Todas las dimensiones..."
+                : "Sin dimensiones para este tema";
+    } else if (filteredDims.length === 0) {
+        dimPlaceholder = "Sin dimensiones para este tema";
+    }
 
-    const topicEl = document.getElementById("wiz-topic");
-    if (topicEl) {
-        if (w.ap_topic && filteredTopics.some((t) => t.id === w.ap_topic)) {
-            topicEl.value = w.ap_topic;
-            w.ap_topic_label = findLabelById(allTopics, w.ap_topic);
+    populateSelect("wiz-dimension", filteredDims, dimPlaceholder, false);
+
+    if (dimEl) {
+        dimEl.disabled = !["Dimensión", "Pregunta"].includes(w.ap_scope_type);
+        if (w.ap_dimension && filteredDims.some((d) => d.id === w.ap_dimension)) {
+            dimEl.value = w.ap_dimension;
+            w.ap_dimension_label = findLabelById(allDimensions, w.ap_dimension);
         } else {
-            if (w.ap_scope_type !== "Pregunta") {
-                w.ap_topic = "";
-                w.ap_topic_label = "";
-            }
-            topicEl.value = "";
+            w.ap_dimension = "";
+            w.ap_dimension_label = "";
+            dimEl.value = "";
         }
     }
 }
 
-// Filtra las preguntas mostradas en #wiz-question según la medición, Dimensión y Tema seleccionados
+// Filtra las preguntas mostradas en #wiz-question según el Tema y la Dimensión seleccionados
 function filterAndRenderQuestionsSelect() {
     const w = state.wizard;
-    const baseQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
+    const baseQuestions = w.scopeCatalog.allQuestions || [];
+    const questionEl = document.getElementById("wiz-question");
+
+    if (!w.ap_topic) {
+        w.scopeCatalog.questions = [];
+        w.ap_question = "";
+        w.ap_question_label = "";
+        populateSelect("wiz-question", [], "Selecciona primero un tema...", false);
+        if (questionEl) {
+            questionEl.value = "";
+            questionEl.disabled = true;
+        }
+        return;
+    }
 
     const filtered = baseQuestions.filter((q) => {
-        const matchDim = !w.ap_dimension || q.dimension === w.ap_dimension;
         const matchTopic = !w.ap_topic || q.topic === w.ap_topic;
-        return matchDim && matchTopic;
+        const matchDim = !w.ap_dimension || q.dimension === w.ap_dimension;
+        return matchTopic && matchDim;
     });
     w.scopeCatalog.questions = filtered;
 
-    populateSelect("wiz-question", filtered, "Selecciona pregunta", false);
+    const placeholder =
+        filtered.length > 0 ? "Selecciona pregunta" : "Sin preguntas para este filtro";
+    populateSelect("wiz-question", filtered, placeholder, false);
 
-    const questionEl = document.getElementById("wiz-question");
     if (questionEl) {
+        questionEl.disabled = w.ap_scope_type !== "Pregunta";
         if (w.ap_question && filtered.some((q) => q.id === w.ap_question)) {
             questionEl.value = w.ap_question;
             const qMatch = filtered.find((q) => q.id === w.ap_question);
             if (qMatch) {
                 w.ap_question_label = qMatch.label || w.ap_question;
-                if (!w.ap_topic && qMatch.topic) {
-                    w.ap_topic = qMatch.topic;
-                    w.ap_topic_label =
-                        qMatch.topic_label ||
-                        findLabelById(w.scopeCatalog.allTopics || [], qMatch.topic);
+                if (!w.ap_dimension && qMatch.dimension) {
+                    w.ap_dimension = qMatch.dimension;
+                    w.ap_dimension_label =
+                        qMatch.dimension_label ||
+                        findLabelById(w.scopeCatalog.allDimensions || [], qMatch.dimension);
                 }
             }
         } else {
@@ -792,104 +935,81 @@ function filterAndRenderQuestionsSelect() {
     }
 }
 
-// Carga desde backend las dimensiones, temas y preguntas atados a la medición seleccionada
+// Carga desde backend los temas (nivel superior), dimensiones y preguntas de las mediciones del cliente
 async function loadScopeCatalogForSurvey(surveyName) {
     const w = state.wizard;
-    if (!surveyName) {
-        w.scopeCatalog = {
-            dimensions: [],
-            topics: [],
-            allTopics: [],
-            questions: [],
-            allQuestions: [],
-        };
-        populateSelect("wiz-dimension", [], "Seleccionar dimensión...", false);
-        populateSelect("wiz-topic", [], "Seleccionar tema...", false);
-        populateSelect("wiz-question", [], "Selecciona pregunta", false);
-        return;
-    }
+    const requestId = ++scopeRequestSeq;
 
     try {
         const res = await callBackend(
             "get_survey_scope_options",
             {
-                survey_name: surveyName,
+                survey_name: surveyName || "",
                 scope_type: w.ap_scope_type,
-                dimension: w.ap_dimension,
                 topic: w.ap_topic,
+                dimension: w.ap_dimension,
             },
             "GET"
         );
+
+        if (requestId !== scopeRequestSeq) return;
+
         if (res) {
             const allTopics = res.all_topics || res.topics || [];
+            const allDimensions = res.all_dimensions || res.dimensions || [];
             const allQuestions = res.all_questions || res.questions || [];
             w.scopeCatalog = {
-                dimensions: res.dimensions || [],
-                topics: res.topics || allTopics,
+                topics: allTopics,
                 allTopics,
+                dimensions: res.dimensions || allDimensions,
+                allDimensions,
                 questions: res.questions || allQuestions,
                 allQuestions,
             };
 
-            populateSelect("wiz-dimension", w.scopeCatalog.dimensions, "Seleccionar dimensión...", false);
+            const topicPlaceholder =
+                allTopics.length > 0 ? "Seleccionar tema..." : "Sin temas en esta medición";
+            populateSelect("wiz-topic", allTopics, topicPlaceholder, false);
 
-            const dimEl = document.getElementById("wiz-dimension");
-            if (dimEl) {
-                if (w.ap_dimension && w.scopeCatalog.dimensions.some((d) => d.id === w.ap_dimension)) {
-                    dimEl.value = w.ap_dimension;
-                    w.ap_dimension_label = findLabelById(w.scopeCatalog.dimensions, w.ap_dimension);
+            const topicEl = document.getElementById("wiz-topic");
+            if (topicEl) {
+                if (w.ap_topic && allTopics.some((t) => t.id === w.ap_topic)) {
+                    topicEl.value = w.ap_topic;
+                    w.ap_topic_label = findLabelById(allTopics, w.ap_topic);
                 } else {
-                    w.ap_dimension = "";
-                    w.ap_dimension_label = "";
-                    dimEl.value = "";
+                    w.ap_topic = "";
+                    w.ap_topic_label = "";
+                    topicEl.value = "";
                 }
             }
 
-            filterAndRenderTopicsSelect();
+            filterAndRenderDimensionsSelect();
             filterAndRenderQuestionsSelect();
+            updateScopeSelectorsVisibility();
         }
-        await refreshWizardInitialScore();
+        if (surveyName) {
+            await refreshWizardInitialScore();
+        }
     } catch (err) {
+        if (requestId !== scopeRequestSeq) return;
         console.error("[iq_action_plan] Error cargando alcance:", err);
+        w.scopeCatalog = {
+            topics: [],
+            allTopics: [],
+            dimensions: [],
+            allDimensions: [],
+            questions: [],
+            allQuestions: [],
+        };
+        populateSelect("wiz-topic", [], "Seleccionar tema...", false);
+        populateSelect("wiz-dimension", [], "Selecciona primero un tema...", false);
+        populateSelect("wiz-question", [], "Selecciona primero un tema...", false);
+        updateScopeSelectorsVisibility();
+        showNotification("No fue posible cargar los temas y dimensiones de la medición.", "error");
     }
 }
 
-// Consulta en backend las preguntas y temas de la medición que cumplan con la Dimensión y Tema seleccionados
-async function reloadFilteredQuestionsFromBackend() {
-    const w = state.wizard;
-    if (!w.ap_origin_survey) return;
-    try {
-        const res = await callBackend(
-            "get_survey_scope_options",
-            {
-                survey_name: w.ap_origin_survey,
-                scope_type: w.ap_scope_type,
-                dimension: w.ap_dimension,
-                topic: w.ap_topic,
-            },
-            "GET"
-        );
-        if (res) {
-            if (Array.isArray(res.all_topics)) {
-                w.scopeCatalog.allTopics = res.all_topics;
-            }
-            if (Array.isArray(res.topics)) {
-                w.scopeCatalog.topics = res.topics;
-            }
-            if (Array.isArray(res.all_questions)) {
-                w.scopeCatalog.allQuestions = res.all_questions;
-            }
-            if (Array.isArray(res.questions)) {
-                w.scopeCatalog.questions = res.questions;
-            }
-            filterAndRenderQuestionsSelect();
-        }
-    } catch (err) {
-        console.error("[iq_action_plan] Error filtrando preguntas:", err);
-    }
-}
-
-// Consulta y valida el puntaje inicial oficial para el alcance seleccionado (Punto 6 / Sección 12)
+// Consulta el puntaje inicial oficial para el alcance seleccionado
 async function refreshWizardInitialScore() {
     const w = state.wizard;
     if (!w.ap_origin_survey) return;
@@ -898,9 +1018,9 @@ async function refreshWizardInitialScore() {
             "get_scope_initial_score",
             {
                 survey_name: w.ap_origin_survey,
-                scope_type: w.ap_scope_type,
-                dimension: w.ap_dimension,
+                scope_type: w.ap_scope_type || "Medición",
                 topic: w.ap_topic,
+                dimension: w.ap_dimension,
                 question: w.ap_question,
             },
             "GET"
@@ -913,7 +1033,6 @@ async function refreshWizardInitialScore() {
             w.ap_scale_max = Number(res.scale_max ?? DEFAULT_SCALE_MAX);
             w.ap_scope_label = res.scope_label || "";
 
-            // Si estamos creando un plan o la meta actual quedó fuera de la escala (1-5), sugerimos una meta válida
             const outOfBounds =
                 Number.isNaN(w.ap_target_score) ||
                 w.ap_target_score < w.ap_scale_min ||
@@ -926,14 +1045,14 @@ async function refreshWizardInitialScore() {
                 w.ap_target_score = Math.max(w.ap_scale_min, suggested);
             }
 
-            if (res.dimension_label) {
-                w.ap_dimension_label = res.dimension_label;
-            }
-            if (res.topic && !w.ap_topic && w.ap_scope_type === "Pregunta") {
-                w.ap_topic = res.topic;
-            }
             if (res.topic_label) {
                 w.ap_topic_label = res.topic_label;
+            }
+            if (res.dimension && !w.ap_dimension && w.ap_scope_type === "Pregunta") {
+                w.ap_dimension = res.dimension;
+            }
+            if (res.dimension_label) {
+                w.ap_dimension_label = res.dimension_label;
             }
             if (res.question_label) {
                 w.ap_question_label = res.question_label;
@@ -947,12 +1066,12 @@ async function refreshWizardInitialScore() {
     }
 }
 
-// Actualiza las tarjetas y barra de progreso del Paso 3 (Meta)
+// Actualiza las tarjetas y barra de progreso del Paso 3 (incluyendo incremento en %)
 function renderWizardGoalPreview() {
     const w = state.wizard;
     const initial = Number(w.ap_initial_score || 0);
     const target = Number(w.ap_target_score || 0);
-    const diff = Number((target - initial).toFixed(2));
+    const inc = formatIncrementWithPct(initial, target);
     const scaleMin = Number(w.ap_scale_min ?? DEFAULT_SCALE_MIN);
     const scaleMax = Number(w.ap_scale_max ?? DEFAULT_SCALE_MAX);
     const scaleMid = Number(((scaleMin + scaleMax) / 2).toFixed(2));
@@ -964,6 +1083,11 @@ function renderWizardGoalPreview() {
     const rangeTextEl = document.getElementById("wiz-goal-range-text");
     const barFillEl = document.getElementById("wiz-goal-bar-fill");
     const targetInput = document.getElementById("wiz-target-score");
+    const noScoreWarn = document.getElementById("wiz-quant-noscore-warn");
+
+    if (noScoreWarn) {
+        noScoreWarn.classList.toggle("d-none", w.has_valid_score);
+    }
 
     if (targetInput) {
         targetInput.min = String(scaleMin);
@@ -976,8 +1100,8 @@ function renderWizardGoalPreview() {
 
     if (initEl) initEl.textContent = formatScoreValue(initial);
     if (incEl) {
-        incEl.textContent = diff >= 0 ? `+${diff.toFixed(2)}` : `${diff.toFixed(2)}`;
-        incEl.classList.toggle("ap-goal-big-num--green", diff >= 0);
+        incEl.innerHTML = `${escapeHtml(inc.diffStr)} <span class="ap-goal-pct-badge">(${escapeHtml(inc.pctStr)})</span>`;
+        incEl.classList.toggle("ap-goal-big-num--green", inc.diff >= 0);
     }
     if (scopeCapEl) {
         scopeCapEl.textContent = w.ap_scope_label || "Resultado de la medición seleccionada";
@@ -1001,7 +1125,7 @@ function renderWizardGoalPreview() {
     if (maxLbl) maxLbl.textContent = scaleMax;
 }
 
-// Renderiza la tabla editable de acciones del Paso 4
+// Renderiza la tabla editable de acciones del Paso 4 con buscador de responsable, indicador y apoyo
 function renderWizardTasksTable() {
     const tbody = document.getElementById("wiz-tasks-tbody");
     if (!tbody) return;
@@ -1011,14 +1135,9 @@ function renderWizardTasksTable() {
 
     tbody.innerHTML = state.wizard.tasks
         .map((task, idx) => {
-            const respOptions = responsibles
-                .map(
-                    (r) =>
-                        `<option value="${escapeHtml(r.id)}" ${
-                            r.id === task.apt_responsible ? "selected" : ""
-                        }>${escapeHtml(r.label)}</option>`
-                )
-                .join("");
+            const respLabel = task.apt_responsible
+                ? findLabelById(responsibles, task.apt_responsible)
+                : "";
 
             const statusOptions = statuses
                 .map(
@@ -1040,10 +1159,32 @@ function renderWizardTasksTable() {
                             value="${escapeHtml(task.apt_title)}">
                     </td>
                     <td>
-                        <select class="ap-select-box ap-task-select-resp" data-idx="${idx}">
-                            <option value="">Seleccionar...</option>
-                            ${respOptions}
-                        </select>
+                        <input
+                            type="text"
+                            class="ap-input-box ap-task-input-result"
+                            data-idx="${idx}"
+                            placeholder="Ej. 90% de asistencia"
+                            value="${escapeHtml(task.apt_expected_result || "")}">
+                    </td>
+                    <td>
+                        <input
+                            type="text"
+                            class="ap-input-box ap-task-input-support"
+                            data-idx="${idx}"
+                            placeholder="Ej. Presupuesto / RRHH"
+                            value="${escapeHtml(task.apt_required_support || "")}">
+                    </td>
+                    <td>
+                        <div class="ap-combobox ap-task-resp-combobox" data-idx="${idx}">
+                            <input
+                                type="text"
+                                class="ap-input-box ap-task-resp-search"
+                                data-idx="${idx}"
+                                placeholder="Buscar responsable..."
+                                autocomplete="off"
+                                value="${escapeHtml(respLabel)}">
+                            <div class="ap-combobox-dropdown ap-task-resp-dropdown d-none" data-idx="${idx}"></div>
+                        </div>
                     </td>
                     <td>
                         <input
@@ -1073,60 +1214,60 @@ function renderWizardTasksTable() {
         .join("");
 }
 
-// Resuelve el dt_title de la Dimensión seleccionada para el Paso 5 (Resumen)
-function resolveSummaryDimensionLabel(w) {
-    if (!w.ap_dimension) return "-";
-    const fromDimCatalog = findLabelById(w.scopeCatalog.dimensions || [], w.ap_dimension);
-    if (fromDimCatalog && fromDimCatalog !== "-" && fromDimCatalog !== w.ap_dimension) {
-        return fromDimCatalog;
-    }
-    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
-    const qWithDim = allQuestions.find((q) => q.dimension === w.ap_dimension && q.dimension_label);
-    if (qWithDim && qWithDim.dimension_label) {
-        return qWithDim.dimension_label;
-    }
-    if (w.ap_dimension_label && w.ap_dimension_label !== w.ap_dimension) {
-        return w.ap_dimension_label;
-    }
-    return fromDimCatalog || w.ap_dimension;
-}
-
-// Resuelve el dt_title del Tema seleccionado o inferido para el Paso 5 (Resumen), evitando mostrar el name
+// Resuelve el dt_title del Tema seleccionado para el Paso 5 (Resumen)
 function resolveSummaryTopicLabel(w) {
-    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
-    const selectedQuestion = allQuestions.find((q) => q.id === w.ap_question) || null;
-    const topicId =
-        w.ap_topic ||
-        (w.ap_scope_type === "Pregunta" && selectedQuestion ? selectedQuestion.topic : "");
-
-    if (!topicId) {
-        return "No aplica / Sin tema";
-    }
-
-    const fromAllTopics = findLabelById(w.scopeCatalog.allTopics || [], topicId);
-    if (fromAllTopics && fromAllTopics !== "-" && fromAllTopics !== topicId) {
+    if (!w.ap_topic) return "-";
+    const fromAllTopics = findLabelById(w.scopeCatalog.allTopics || [], w.ap_topic);
+    if (fromAllTopics && fromAllTopics !== "-" && fromAllTopics !== w.ap_topic) {
         return fromAllTopics;
     }
-
-    const fromTopics = findLabelById(w.scopeCatalog.topics || [], topicId);
-    if (fromTopics && fromTopics !== "-" && fromTopics !== topicId) {
-        return fromTopics;
+    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
+    const qWithTopic = allQuestions.find((q) => q.topic === w.ap_topic && q.topic_label);
+    if (qWithTopic && qWithTopic.topic_label) {
+        return qWithTopic.topic_label;
     }
-
-    if (selectedQuestion && selectedQuestion.topic === topicId && selectedQuestion.topic_label) {
-        return selectedQuestion.topic_label;
-    }
-
-    const anyQuestionWithTopic = allQuestions.find((q) => q.topic === topicId && q.topic_label);
-    if (anyQuestionWithTopic && anyQuestionWithTopic.topic_label) {
-        return anyQuestionWithTopic.topic_label;
-    }
-
-    if (w.ap_topic_label && w.ap_topic_label !== topicId) {
+    if (w.ap_topic_label && w.ap_topic_label !== w.ap_topic) {
         return w.ap_topic_label;
     }
+    return fromAllTopics || w.ap_topic;
+}
 
-    return fromAllTopics || fromTopics || topicId;
+// Resuelve el dt_title de la Dimensión seleccionada o inferida para el Paso 5 (Resumen)
+function resolveSummaryDimensionLabel(w) {
+    const allQuestions = w.scopeCatalog.allQuestions || w.scopeCatalog.questions || [];
+    const selectedQuestion = allQuestions.find((q) => q.id === w.ap_question) || null;
+    const dimId =
+        w.ap_dimension ||
+        (w.ap_scope_type === "Pregunta" && selectedQuestion ? selectedQuestion.dimension : "");
+
+    if (!dimId) {
+        return "No aplica / Sin dimensión";
+    }
+
+    const fromAllDims = findLabelById(w.scopeCatalog.allDimensions || [], dimId);
+    if (fromAllDims && fromAllDims !== "-" && fromAllDims !== dimId) {
+        return fromAllDims;
+    }
+
+    const fromDims = findLabelById(w.scopeCatalog.dimensions || [], dimId);
+    if (fromDims && fromDims !== "-" && fromDims !== dimId) {
+        return fromDims;
+    }
+
+    if (selectedQuestion && selectedQuestion.dimension === dimId && selectedQuestion.dimension_label) {
+        return selectedQuestion.dimension_label;
+    }
+
+    const anyQuestionWithDim = allQuestions.find((q) => q.dimension === dimId && q.dimension_label);
+    if (anyQuestionWithDim && anyQuestionWithDim.dimension_label) {
+        return anyQuestionWithDim.dimension_label;
+    }
+
+    if (w.ap_dimension_label && w.ap_dimension_label !== dimId) {
+        return w.ap_dimension_label;
+    }
+
+    return fromAllDims || fromDims || dimId;
 }
 
 // Resuelve el qn_statement de la Pregunta seleccionada para el Paso 5 (Resumen)
@@ -1162,23 +1303,36 @@ function renderWizardSummary() {
     setTxt("sum-dates", `${w.ap_start_date || "-"} → ${w.ap_target_date || "-"}`);
 
     setTxt("sum-survey", findLabelById(opts.surveys, w.ap_origin_survey));
-    setTxt("sum-scope-type", w.ap_scope_type);
-    setTxt("sum-dimension", resolveSummaryDimensionLabel(w));
+    setTxt("sum-scope-type", w.ap_scope_type || "Sin especificar (opcional)");
     setTxt("sum-topic", resolveSummaryTopicLabel(w));
+    setTxt("sum-dimension", resolveSummaryDimensionLabel(w));
     setTxt("sum-question", resolveSummaryQuestionLabel(w));
 
-    const showDim = ["Dimensión", "Tema", "Pregunta"].includes(w.ap_scope_type);
-    const showTopic = ["Tema", "Pregunta"].includes(w.ap_scope_type);
+    const showTopic = ["Tema", "Dimensión", "Pregunta"].includes(w.ap_scope_type);
+    const showDim = ["Dimensión", "Pregunta"].includes(w.ap_scope_type);
     const showQuestion = w.ap_scope_type === "Pregunta";
 
-    document.getElementById("sum-row-dimension")?.classList.toggle("d-none", !showDim);
     document.getElementById("sum-row-topic")?.classList.toggle("d-none", !showTopic);
+    document.getElementById("sum-row-dimension")?.classList.toggle("d-none", !showDim);
     document.getElementById("sum-row-question")?.classList.toggle("d-none", !showQuestion);
 
-    const diff = Number((Number(w.ap_target_score || 0) - Number(w.ap_initial_score || 0)).toFixed(2));
-    setTxt("sum-initial-score", formatScoreValue(w.ap_initial_score));
-    setTxt("sum-target-score", formatScoreValue(w.ap_target_score));
-    setTxt("sum-increment-score", diff >= 0 ? `+${diff.toFixed(2)}` : `${diff.toFixed(2)}`);
+    // Resumen de Meta (Cuantitativa, Cualitativa o Sin meta)
+    const quantWrap = document.getElementById("sum-goal-quant-wrap");
+    const qualWrap = document.getElementById("sum-goal-qual-wrap");
+    const noneWrap = document.getElementById("sum-goal-none-wrap");
+
+    quantWrap?.classList.toggle("d-none", w.ap_goal_type !== "Cuantitativa");
+    qualWrap?.classList.toggle("d-none", w.ap_goal_type !== "Cualitativa");
+    noneWrap?.classList.toggle("d-none", Boolean(w.ap_goal_type));
+
+    if (w.ap_goal_type === "Cuantitativa") {
+        const inc = formatIncrementWithPct(w.ap_initial_score, w.ap_target_score);
+        setTxt("sum-initial-score", formatScoreValue(w.ap_initial_score));
+        setTxt("sum-target-score", formatScoreValue(w.ap_target_score));
+        setTxt("sum-increment-score", inc.combined);
+    } else if (w.ap_goal_type === "Cualitativa") {
+        setTxt("sum-qualitative-goal", w.ap_qualitative_goal || "-");
+    }
 
     const tasksHeading = document.getElementById("sum-tasks-heading");
     const tasksListEl = document.getElementById("sum-tasks-list");
@@ -1198,11 +1352,17 @@ function renderWizardSummary() {
                     const resp = escapeHtml(findLabelById(opts.responsibles, t.apt_responsible));
                     const due = escapeHtml(t.apt_due_date || "Sin fecha");
                     const st = escapeHtml(t.apt_status || "Pendiente");
+                    const resTxt = (t.apt_expected_result || "").trim();
+                    const supTxt = (t.apt_required_support || "").trim();
+                    const extras = [];
+                    if (resTxt) extras.push(`Indicador: ${escapeHtml(resTxt)}`);
+                    if (supTxt) extras.push(`Apoyo: ${escapeHtml(supTxt)}`);
                     return `
                         <div class="ap-summary-task-item">
                             <div>
                                 <div class="ap-summary-task-name">${title}</div>
                                 <div class="ap-summary-task-meta">${resp} · ${due}</div>
+                                ${extras.length > 0 ? `<div class="ap-summary-task-meta">${extras.join(" · ")}</div>` : ""}
                             </div>
                             <span class="ap-pill-goal ap-pill-goal--pending">${st}</span>
                         </div>
@@ -1229,16 +1389,16 @@ function captureCurrentStepInputs() {
         w.ap_target_date = getVal("wiz-target-date");
     } else if (w.step === 2) {
         w.ap_origin_survey = getVal("wiz-survey");
-        w.ap_scope_type = getVal("wiz-scope-type") || "Medición";
-        w.ap_dimension = getVal("wiz-dimension");
+        w.ap_scope_type = getVal("wiz-scope-type");
         w.ap_topic = getVal("wiz-topic");
+        w.ap_dimension = getVal("wiz-dimension");
         w.ap_question = getVal("wiz-question");
 
-        if (w.ap_dimension) {
-            w.ap_dimension_label = resolveSummaryDimensionLabel(w);
-        }
         if (w.ap_topic) {
             w.ap_topic_label = resolveSummaryTopicLabel(w);
+        }
+        if (w.ap_dimension) {
+            w.ap_dimension_label = resolveSummaryDimensionLabel(w);
         }
 
         if (w.ap_scope_type === "Pregunta" && w.ap_question) {
@@ -1256,20 +1416,18 @@ function captureCurrentStepInputs() {
                     w.ap_dimension = qObj.dimension;
                     w.ap_dimension_label =
                         qObj.dimension_label ||
-                        findLabelById(w.scopeCatalog.dimensions || [], qObj.dimension);
+                        findLabelById(w.scopeCatalog.allDimensions || [], qObj.dimension);
                 }
             }
         }
     } else if (w.step === 3) {
+        w.ap_goal_type = getVal("wiz-goal-type");
+        w.ap_qualitative_goal = getVal("wiz-qualitative-goal");
         w.ap_target_score = Number(document.getElementById("wiz-target-score")?.value || 0);
     }
 }
 
-/**
- * Valida los campos obligatorios de cada paso del Wizard incluyendo:
- * - Sección 6: Tema solo obligatorio cuando el alcance es Tema.
- * - Punto 3 (Sección 8 y HU-04): Validación completa de acciones y advertencia si fecha compromiso < fecha inicio.
- */
+// Valida los campos obligatorios de cada paso del Wizard
 function validateWizardStep(step) {
     captureCurrentStepInputs();
     const w = state.wizard;
@@ -1288,7 +1446,7 @@ function validateWizardStep(step) {
             return false;
         }
         if (!w.ap_responsible) {
-            showNotification("Selecciona un responsable para el plan.", "error");
+            showNotification("Selecciona un responsable válido del listado.", "error");
             return false;
         }
         if (!w.ap_start_date || !w.ap_target_date) {
@@ -1300,12 +1458,12 @@ function validateWizardStep(step) {
             showNotification("Selecciona la medición de origen.", "error");
             return false;
         }
-        if (["Dimensión", "Tema", "Pregunta"].includes(w.ap_scope_type) && !w.ap_dimension) {
-            showNotification("Selecciona una dimensión.", "error");
+        if (["Tema", "Dimensión", "Pregunta"].includes(w.ap_scope_type) && !w.ap_topic) {
+            showNotification("Selecciona un tema.", "error");
             return false;
         }
-        if (w.ap_scope_type === "Tema" && !w.ap_topic) {
-            showNotification("Selecciona un tema.", "error");
+        if (w.ap_scope_type === "Dimensión" && !w.ap_dimension) {
+            showNotification("Selecciona una dimensión.", "error");
             return false;
         }
         if (w.ap_scope_type === "Pregunta" && !w.ap_question) {
@@ -1313,11 +1471,22 @@ function validateWizardStep(step) {
             return false;
         }
     } else if (step === 3) {
-        const min = Number(w.ap_scale_min ?? DEFAULT_SCALE_MIN);
-        const max = Number(w.ap_scale_max ?? DEFAULT_SCALE_MAX);
-        if (Number.isNaN(w.ap_target_score) || w.ap_target_score < min || w.ap_target_score > max) {
-            showNotification(`El puntaje objetivo debe estar entre ${min} y ${max}.`, "error");
-            return false;
+        if (w.ap_goal_type === "Cuantitativa") {
+            if (!w.has_valid_score) {
+                showNotification(w.score_error_message || NO_SCORE_MESSAGE, "error");
+                return false;
+            }
+            const min = Number(w.ap_scale_min ?? DEFAULT_SCALE_MIN);
+            const max = Number(w.ap_scale_max ?? DEFAULT_SCALE_MAX);
+            if (Number.isNaN(w.ap_target_score) || w.ap_target_score < min || w.ap_target_score > max) {
+                showNotification(`El puntaje objetivo debe estar entre ${min} y ${max}.`, "error");
+                return false;
+            }
+        } else if (w.ap_goal_type === "Cualitativa") {
+            if (!w.ap_qualitative_goal) {
+                showNotification("Describe la meta cualitativa o elige 'Sin meta'.", "error");
+                return false;
+            }
         }
     } else if (step === 4) {
         for (let i = 0; i < w.tasks.length; i += 1) {
@@ -1371,9 +1540,14 @@ function setWizardStep(stepNumber) {
         pane.classList.toggle("d-none", p !== stepNumber);
     });
 
-    if (stepNumber === 3) renderWizardGoalPreview();
-    else if (stepNumber === 4) renderWizardTasksTable();
-    else if (stepNumber === 5) renderWizardSummary();
+    if (stepNumber === 3) {
+        updateGoalTypeVisibility();
+        renderWizardGoalPreview();
+    } else if (stepNumber === 4) {
+        renderWizardTasksTable();
+    } else if (stepNumber === 5) {
+        renderWizardSummary();
+    }
 
     const prevBtn = document.getElementById("btn-wizard-prev");
     const nextBtn = document.getElementById("btn-wizard-next");
@@ -1384,7 +1558,7 @@ function setWizardStep(stepNumber) {
     if (submitBtn) submitBtn.classList.toggle("d-none", stepNumber !== 5);
 }
 
-// Envía el formulario completo del Wizard al backend creando el plan en estado Borrador (Punto 1 / HU-01)
+// Envía el formulario completo del Wizard al backend
 async function submitWizardPlan() {
     captureCurrentStepInputs();
     const w = state.wizard;
@@ -1402,12 +1576,14 @@ async function submitWizardPlan() {
         ap_description: w.ap_description,
         ap_origin_survey: w.ap_origin_survey,
         ap_scope_type: w.ap_scope_type,
-        ap_dimension: w.ap_dimension,
         ap_topic: w.ap_topic,
+        ap_dimension: w.ap_dimension,
         ap_question: w.ap_question,
         ap_scope_label: w.ap_scope_label,
+        ap_goal_type: w.ap_goal_type,
+        ap_qualitative_goal: w.ap_qualitative_goal,
         ap_initial_score: w.ap_initial_score,
-        ap_target_score: w.ap_target_score,
+        ap_target_score: w.ap_goal_type === "Cuantitativa" ? w.ap_target_score : 0,
         ap_scale_min: w.ap_scale_min,
         ap_scale_max: w.ap_scale_max,
         ap_status: w.isEdit ? w.ap_status || "Borrador" : "Borrador",
@@ -1442,6 +1618,7 @@ async function openPlanDetail(planName) {
         const res = await callBackend("get_action_plan_detail", { name: planName }, "GET");
         if (res && res.plan) {
             state.currentDetail = res;
+            state.openNoteTaskNames.clear();
             renderPlanDetailView(res.plan, res.compatible_surveys || []);
             switchView("detail");
         }
@@ -1451,7 +1628,7 @@ async function openPlanDetail(planName) {
     }
 }
 
-// Renderiza los datos, tareas y métricas completas de evaluación de impacto en Detalle (Punto 4 / Sección 9 y 12)
+// Renderiza los datos, tareas (con indicador, apoyo y notas/comentarios) y métricas en Detalle
 function renderPlanDetailView(plan, compatibleSurveys) {
     const setTxt = (id, val) => {
         const el = document.getElementById(id);
@@ -1493,7 +1670,12 @@ function renderPlanDetailView(plan, compatibleSurveys) {
     setTxt("det-objective", plan.ap_objective);
     setTxt("det-description", plan.ap_description || "-");
     setTxt("det-survey", plan.origin_survey_name);
-    setTxt("det-scope", `${plan.ap_scope_type}: ${plan.ap_scope_label || "-"}`);
+    setTxt(
+        "det-scope",
+        plan.ap_scope_type
+            ? `${plan.ap_scope_type}: ${plan.ap_scope_label || "-"}`
+            : plan.ap_scope_label || "General"
+    );
     setTxt("det-responsible", plan.responsible_name);
     setTxt("det-dates", `${plan.ap_start_date_formatted} → ${plan.ap_target_date_formatted}`);
 
@@ -1503,67 +1685,80 @@ function renderPlanDetailView(plan, compatibleSurveys) {
         goalBadge.textContent = plan.ap_goal_status;
     }
 
-    setTxt("det-initial-score", formatScoreValue(plan.ap_initial_score));
-    setTxt("det-target-score", formatScoreValue(plan.ap_target_score));
-    setTxt(
-        "det-posterior-score",
-        plan.ap_posterior_score !== null && plan.ap_posterior_score !== undefined
-            ? formatScoreValue(plan.ap_posterior_score)
-            : "-"
-    );
+    // Mostrar bloque según tipo de meta (Cuantitativa, Cualitativa o Sin meta)
+    const goalType = plan.ap_goal_type || (Number(plan.ap_target_score || 0) > 0 ? "Cuantitativa" : "");
+    document.getElementById("det-goal-quant-block")?.classList.toggle("d-none", goalType !== "Cuantitativa");
+    document.getElementById("det-goal-qual-block")?.classList.toggle("d-none", goalType !== "Cualitativa");
+    document.getElementById("det-goal-none-block")?.classList.toggle("d-none", Boolean(goalType));
 
-    const varScore = plan.ap_observed_variation;
-    setTxt(
-        "det-variation-score",
-        varScore !== null && varScore !== undefined
-            ? varScore >= 0
-                ? `+${Number(varScore).toFixed(2)}`
-                : `${Number(varScore).toFixed(2)}`
-            : "-"
-    );
+    if (goalType === "Cualitativa") {
+        setTxt("det-qualitative-goal-text", plan.ap_qualitative_goal || "-");
+    } else if (goalType === "Cuantitativa") {
+        const expInc = formatIncrementWithPct(plan.ap_initial_score, plan.ap_target_score);
+        setTxt("det-initial-score", formatScoreValue(plan.ap_initial_score));
+        setTxt("det-target-score", `${formatScoreValue(plan.ap_target_score)} (${expInc.pctStr})`);
+        setTxt(
+            "det-posterior-score",
+            plan.ap_posterior_score !== null && plan.ap_posterior_score !== undefined
+                ? formatScoreValue(plan.ap_posterior_score)
+                : "-"
+        );
 
-    const diffScore = plan.ap_goal_difference;
-    setTxt(
-        "det-goal-diff-score",
-        diffScore !== null && diffScore !== undefined
-            ? diffScore >= 0
-                ? `+${Number(diffScore).toFixed(2)}`
-                : `${Number(diffScore).toFixed(2)}`
-            : "-"
-    );
+        const varScore = plan.ap_observed_variation;
+        setTxt(
+            "det-variation-score",
+            varScore !== null && varScore !== undefined
+                ? varScore >= 0
+                    ? `+${Number(varScore).toFixed(2)}`
+                    : `${Number(varScore).toFixed(2)}`
+                : "-"
+        );
 
-    const rawAchPct = plan.ap_goal_achievement_pct;
-    const visualAchPct =
-        rawAchPct !== null && rawAchPct !== undefined
-            ? Math.max(0, Math.min(100, Math.round(Number(rawAchPct))))
-            : 0;
-    setTxt(
-        "det-goal-achievement-pct",
-        rawAchPct !== null && rawAchPct !== undefined ? `${Number(rawAchPct).toFixed(1)}%` : "Sin evaluar"
-    );
-    const achBar = document.getElementById("det-goal-achievement-bar");
-    if (achBar) achBar.style.width = `${visualAchPct}%`;
+        const diffScore = plan.ap_goal_difference;
+        setTxt(
+            "det-goal-diff-score",
+            diffScore !== null && diffScore !== undefined
+                ? diffScore >= 0
+                    ? `+${Number(diffScore).toFixed(2)}`
+                    : `${Number(diffScore).toFixed(2)}`
+                : "-"
+        );
 
-    const hasCompatible = Array.isArray(compatibleSurveys) && compatibleSurveys.length > 0;
-    populateSelect(
-        "det-comparison-survey",
-        compatibleSurveys,
-        hasCompatible
-            ? "Seleccionar medición compatible..."
-            : "Sin mediciones compatibles disponibles"
-    );
-    const compSelect = document.getElementById("det-comparison-survey");
-    const evalBtn = document.getElementById("btn-evaluate-impact");
-    const noCompatibleMsg = document.getElementById("det-no-compatible-msg");
+        const rawAchPct = plan.ap_goal_achievement_pct;
+        const visualAchPct =
+            rawAchPct !== null && rawAchPct !== undefined
+                ? Math.max(0, Math.min(100, Math.round(Number(rawAchPct))))
+                : 0;
+        setTxt(
+            "det-goal-achievement-pct",
+            rawAchPct !== null && rawAchPct !== undefined
+                ? `${Number(rawAchPct).toFixed(1)}%`
+                : "Sin evaluar"
+        );
+        const achBar = document.getElementById("det-goal-achievement-bar");
+        if (achBar) achBar.style.width = `${visualAchPct}%`;
 
-    if (compSelect) {
-        compSelect.disabled = !hasCompatible;
-        if (plan.ap_comparison_survey && hasCompatible) {
-            compSelect.value = plan.ap_comparison_survey;
+        const hasCompatible = Array.isArray(compatibleSurveys) && compatibleSurveys.length > 0;
+        populateSelect(
+            "det-comparison-survey",
+            compatibleSurveys,
+            hasCompatible
+                ? "Seleccionar medición compatible..."
+                : "Sin mediciones compatibles disponibles"
+        );
+        const compSelect = document.getElementById("det-comparison-survey");
+        const evalBtn = document.getElementById("btn-evaluate-impact");
+        const noCompatibleMsg = document.getElementById("det-no-compatible-msg");
+
+        if (compSelect) {
+            compSelect.disabled = !hasCompatible;
+            if (plan.ap_comparison_survey && hasCompatible) {
+                compSelect.value = plan.ap_comparison_survey;
+            }
         }
+        if (evalBtn) evalBtn.disabled = !hasCompatible;
+        if (noCompatibleMsg) noCompatibleMsg.classList.toggle("d-none", hasCompatible);
     }
-    if (evalBtn) evalBtn.disabled = !hasCompatible;
-    if (noCompatibleMsg) noCompatibleMsg.classList.toggle("d-none", hasCompatible);
 
     const pct = Math.round(Number(plan.ap_progress_pct || 0));
     setTxt(
@@ -1581,7 +1776,7 @@ function renderPlanDetailView(plan, compatibleSurveys) {
     if (tbody) {
         const tasks = plan.tasks || [];
         if (tasks.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="4" class="text-center text-muted py-4">Este plan aún no tiene acciones registradas.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted py-4">Este plan aún no tiene acciones registradas.</td></tr>`;
         } else {
             tbody.innerHTML = tasks
                 .map((t) => {
@@ -1594,11 +1789,33 @@ function renderPlanDetailView(plan, compatibleSurveys) {
                             }>${escapeHtml(stLbl)}</option>`;
                         })
                         .join("");
+
+                    const comments = Array.isArray(t.comments) ? t.comments : [];
+                    const isNotesOpen = state.openNoteTaskNames.has(t.name);
+                    const notesListHtml =
+                        comments.length > 0
+                            ? comments
+                                  .map(
+                                      (c) => `
+                                        <div class="ap-note-item">
+                                            <div class="ap-note-meta">
+                                                <span class="ap-note-author">${escapeHtml(c.author)}</span>
+                                                <span>${escapeHtml(c.creation_formatted || "")}</span>
+                                            </div>
+                                            <div class="ap-note-content">${escapeHtml(c.content)}</div>
+                                        </div>
+                                    `
+                                  )
+                                  .join("")
+                            : `<p class="text-muted small mb-0">Sin notas o comentarios todavía.</p>`;
+
                     return `
                         <tr>
                             <td class="ap-cell-plan">
                                 <div class="ap-plan-primary">${escapeHtml(t.apt_title)}</div>
                             </td>
+                            <td class="ap-cell-wrap">${escapeHtml(t.apt_expected_result || "-")}</td>
+                            <td class="ap-cell-wrap">${escapeHtml(t.apt_required_support || "-")}</td>
                             <td class="ap-cell-text">${escapeHtml(t.responsible_name)}</td>
                             <td class="ap-cell-date">${escapeHtml(t.apt_due_date_formatted)}</td>
                             <td>
@@ -1608,6 +1825,37 @@ function renderPlanDetailView(plan, compatibleSurveys) {
                                     ${isClosed ? "disabled" : ""}>
                                     ${statusOpts}
                                 </select>
+                            </td>
+                            <td>
+                                <button
+                                    type="button"
+                                    class="ap-btn-notes ap-toggle-task-notes"
+                                    data-task-name="${escapeHtml(t.name)}">
+                                    <i class="fa fa-comment-o" aria-hidden="true"></i>
+                                    <span>Notas (${comments.length})</span>
+                                </button>
+                            </td>
+                        </tr>
+                        <tr class="ap-task-notes-row ${isNotesOpen ? "" : "d-none"}" data-notes-row="${escapeHtml(t.name)}">
+                            <td colspan="7">
+                                <div class="ap-notes-panel">
+                                    <div class="ap-notes-list">${notesListHtml}</div>
+                                    <div class="ap-note-form">
+                                        <textarea
+                                            rows="2"
+                                            class="ap-textarea-box ap-task-note-input"
+                                            data-task-name="${escapeHtml(t.name)}"
+                                            placeholder="Agrega una nota o comentario de seguimiento..."
+                                            ${plan.ap_status === "Cancelado" ? "disabled" : ""}></textarea>
+                                        <button
+                                            type="button"
+                                            class="ap-btn-primary ap-btn-save-task-note"
+                                            data-task-name="${escapeHtml(t.name)}"
+                                            ${plan.ap_status === "Cancelado" ? "disabled" : ""}>
+                                            Guardar nota
+                                        </button>
+                                    </div>
+                                </div>
                             </td>
                         </tr>
                     `;
@@ -1705,97 +1953,116 @@ function bindEvents() {
         if (state.wizard.step > 1) setWizardStep(state.wizard.step - 1);
     });
 
-    // Punto 6 (Sección 6 y 12): Bloquear avance al Paso 3 si no existe puntaje disponible para el alcance elegido
     document.getElementById("btn-wizard-next")?.addEventListener("click", async () => {
         if (!validateWizardStep(state.wizard.step)) return;
         if (state.wizard.step === 2) {
             await refreshWizardInitialScore();
-            if (!state.wizard.has_valid_score) {
-                showNotification(state.wizard.score_error_message || NO_SCORE_MESSAGE, "error");
-                return;
-            }
         }
         if (state.wizard.step < 5) setWizardStep(state.wizard.step + 1);
     });
 
     document.getElementById("btn-wizard-submit")?.addEventListener("click", submitWizardPlan);
 
-    // Sección 6: Al cambiar la medición se reinician Dimensión, Tema y Pregunta y se cargan los atados a esa medición
+    // Buscador escribible de Responsable del Plan (Paso 1)
+    const planRespSearch = document.getElementById("wiz-responsible-search");
+    const planRespHidden = document.getElementById("wiz-responsible");
+    const planRespDropdown = document.getElementById("wiz-responsible-dropdown");
+
+    if (planRespSearch && planRespHidden && planRespDropdown) {
+        planRespSearch.addEventListener("focus", () => {
+            renderResponsibleDropdown(planRespDropdown, planRespSearch.value, planRespHidden.value);
+        });
+        planRespSearch.addEventListener("input", (e) => {
+            planRespHidden.value = "";
+            state.wizard.ap_responsible = "";
+            renderResponsibleDropdown(planRespDropdown, e.target.value, "");
+        });
+        planRespDropdown.addEventListener("mousedown", (e) => {
+            const opt = e.target.closest(".ap-combobox-option");
+            if (!opt) return;
+            e.preventDefault();
+            const id = opt.dataset.respId || "";
+            const label = opt.dataset.respLabel || "";
+            planRespHidden.value = id;
+            planRespSearch.value = label;
+            state.wizard.ap_responsible = id;
+            planRespDropdown.classList.add("d-none");
+        });
+    }
+
+    // Cerrar desplegables de responsables al hacer clic fuera
+    document.addEventListener("click", (e) => {
+        if (!e.target.closest(".ap-combobox")) {
+            closeAllResponsibleDropdowns();
+        }
+    });
+
+    // Al cambiar la medición se reinician Tema, Dimensión y Pregunta y se cargan los de esa medición
     document.getElementById("wiz-survey")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_origin_survey = e.target.value || "";
-        w.ap_dimension = "";
-        w.ap_dimension_label = "";
         w.ap_topic = "";
         w.ap_topic_label = "";
+        w.ap_dimension = "";
+        w.ap_dimension_label = "";
         w.ap_question = "";
         w.ap_question_label = "";
         loadScopeCatalogForSurvey(w.ap_origin_survey);
     });
 
-    // Sección 6: Al cambiar tipo de alcance se reinician los selectores dependientes
+    // Al cambiar tipo de alcance (opcional) se reinician los selectores dependientes
     document.getElementById("wiz-scope-type")?.addEventListener("change", (e) => {
         const w = state.wizard;
-        w.ap_scope_type = e.target.value || "Medición";
+        w.ap_scope_type = e.target.value || "";
+        w.ap_topic = "";
+        w.ap_topic_label = "";
         w.ap_dimension = "";
         w.ap_dimension_label = "";
-        w.ap_topic = "";
-        w.ap_topic_label = "";
         w.ap_question = "";
         w.ap_question_label = "";
 
-        const dimEl = document.getElementById("wiz-dimension");
-        if (dimEl) dimEl.value = "";
+        const topicEl = document.getElementById("wiz-topic");
+        if (topicEl) topicEl.value = "";
 
-        filterAndRenderTopicsSelect();
+        filterAndRenderDimensionsSelect();
         filterAndRenderQuestionsSelect();
         updateScopeSelectorsVisibility();
-        if (w.ap_scope_type === "Pregunta") {
-            reloadFilteredQuestionsFromBackend();
-        }
         refreshWizardInitialScore();
     });
 
-    // Sección 6: Al cambiar Dimensión se reinician Tema y Pregunta y se filtran por la dimensión elegida
-    document.getElementById("wiz-dimension")?.addEventListener("change", async (e) => {
-        const w = state.wizard;
-        w.ap_dimension = e.target.value || "";
-        w.ap_dimension_label = w.ap_dimension
-            ? findLabelById(w.scopeCatalog.dimensions || [], w.ap_dimension)
-            : "";
-        w.ap_topic = "";
-        w.ap_topic_label = "";
-        w.ap_question = "";
-        w.ap_question_label = "";
-
-        filterAndRenderTopicsSelect();
-        filterAndRenderQuestionsSelect();
-
-        if (w.ap_scope_type === "Pregunta") {
-            await reloadFilteredQuestionsFromBackend();
-        }
-        refreshWizardInitialScore();
-    });
-
-    // Sección 6: Al cambiar Tema se reinicia Pregunta y se actualiza su etiqueta dt_title
-    document.getElementById("wiz-topic")?.addEventListener("change", async (e) => {
+    // Al cambiar Tema (nivel superior) se abren y filtran las Dimensiones y Preguntas de ese Tema
+    document.getElementById("wiz-topic")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_topic = e.target.value || "";
         w.ap_topic_label = w.ap_topic
-            ? findLabelById(w.scopeCatalog.allTopics || w.scopeCatalog.topics || [], w.ap_topic)
+            ? findLabelById(w.scopeCatalog.allTopics || [], w.ap_topic)
+            : "";
+        w.ap_dimension = "";
+        w.ap_dimension_label = "";
+        w.ap_question = "";
+        w.ap_question_label = "";
+
+        filterAndRenderDimensionsSelect();
+        filterAndRenderQuestionsSelect();
+        updateScopeSelectorsVisibility();
+        refreshWizardInitialScore();
+    });
+
+    // Al cambiar Dimensión (hija de Tema) se reinicia y filtra Pregunta
+    document.getElementById("wiz-dimension")?.addEventListener("change", (e) => {
+        const w = state.wizard;
+        w.ap_dimension = e.target.value || "";
+        w.ap_dimension_label = w.ap_dimension
+            ? findLabelById(w.scopeCatalog.allDimensions || w.scopeCatalog.dimensions || [], w.ap_dimension)
             : "";
         w.ap_question = "";
         w.ap_question_label = "";
 
         filterAndRenderQuestionsSelect();
-
-        if (w.ap_scope_type === "Pregunta") {
-            await reloadFilteredQuestionsFromBackend();
-        }
         refreshWizardInitialScore();
     });
 
-    // Al seleccionar una pregunta se sincroniza su tema (dt_title) cuando aplica
+    // Al seleccionar una pregunta se sincronizan su Dimensión y Tema cuando aplica
     document.getElementById("wiz-question")?.addEventListener("change", (e) => {
         const w = state.wizard;
         w.ap_question = e.target.value || "";
@@ -1808,19 +2075,39 @@ function bindEvents() {
                 w.ap_topic_label =
                     qObj.topic_label ||
                     findLabelById(w.scopeCatalog.allTopics || [], qObj.topic);
-            } else if (w.ap_topic && qObj.topic_label) {
-                w.ap_topic_label = qObj.topic_label;
             }
             if (!w.ap_dimension && qObj.dimension) {
                 w.ap_dimension = qObj.dimension;
                 w.ap_dimension_label =
                     qObj.dimension_label ||
-                    findLabelById(w.scopeCatalog.dimensions || [], qObj.dimension);
+                    findLabelById(w.scopeCatalog.allDimensions || [], qObj.dimension);
+            } else if (w.ap_dimension && qObj.dimension_label) {
+                w.ap_dimension_label = qObj.dimension_label;
             }
         } else {
             w.ap_question_label = "";
         }
         refreshWizardInitialScore();
+    });
+
+    // Selección de tipo de meta mediante tarjetas (Cuantitativa / Cualitativa / Sin meta)
+    document.getElementById("wiz-goal-type-cards")?.addEventListener("click", (e) => {
+        const card = e.target.closest(".ap-goal-type-card");
+        if (!card) return;
+
+        const nextGoalType = card.dataset.goalType || "";
+        state.wizard.ap_goal_type = nextGoalType;
+        updateGoalTypeVisibility();
+
+        if (nextGoalType === "Cuantitativa") {
+            renderWizardGoalPreview();
+        } else if (nextGoalType === "Cualitativa") {
+            document.getElementById("wiz-qualitative-goal")?.focus();
+        }
+    });
+
+    document.getElementById("wiz-qualitative-goal")?.addEventListener("input", (e) => {
+        state.wizard.ap_qualitative_goal = e.target.value || "";
     });
 
     document.getElementById("wiz-target-score")?.addEventListener("input", (e) => {
@@ -1831,6 +2118,8 @@ function bindEvents() {
     document.getElementById("btn-add-task-row")?.addEventListener("click", () => {
         state.wizard.tasks.push({
             apt_title: "",
+            apt_expected_result: "",
+            apt_required_support: "",
             apt_responsible: state.wizard.ap_responsible || "",
             apt_due_date: state.wizard.ap_target_date || getTodayIso(),
             apt_status: getOptionId((state.filterOptions.task_statuses || [])[0]) || "Pendiente",
@@ -1840,27 +2129,62 @@ function bindEvents() {
 
     const wizTasksTbody = document.getElementById("wiz-tasks-tbody");
     if (wizTasksTbody) {
+        wizTasksTbody.addEventListener("focusin", (e) => {
+            if (!e.target.classList.contains("ap-task-resp-search")) return;
+            const idx = Number(e.target.dataset.idx);
+            const combobox = e.target.closest(".ap-task-resp-combobox");
+            const dropdown = combobox?.querySelector(".ap-task-resp-dropdown");
+            closeAllResponsibleDropdowns();
+            if (dropdown && state.wizard.tasks[idx]) {
+                renderResponsibleDropdown(dropdown, e.target.value, state.wizard.tasks[idx].apt_responsible);
+            }
+        });
+
         wizTasksTbody.addEventListener("input", (e) => {
             const idx = Number(e.target.dataset.idx);
             if (Number.isNaN(idx) || !state.wizard.tasks[idx]) return;
             if (e.target.classList.contains("ap-task-input-title")) {
                 state.wizard.tasks[idx].apt_title = e.target.value;
+            } else if (e.target.classList.contains("ap-task-input-result")) {
+                state.wizard.tasks[idx].apt_expected_result = e.target.value;
+            } else if (e.target.classList.contains("ap-task-input-support")) {
+                state.wizard.tasks[idx].apt_required_support = e.target.value;
             } else if (e.target.classList.contains("ap-task-input-date")) {
                 state.wizard.tasks[idx].apt_due_date = e.target.value;
+            } else if (e.target.classList.contains("ap-task-resp-search")) {
+                state.wizard.tasks[idx].apt_responsible = "";
+                const combobox = e.target.closest(".ap-task-resp-combobox");
+                const dropdown = combobox?.querySelector(".ap-task-resp-dropdown");
+                if (dropdown) {
+                    renderResponsibleDropdown(dropdown, e.target.value, "");
+                }
             }
+        });
+
+        wizTasksTbody.addEventListener("mousedown", (e) => {
+            const opt = e.target.closest(".ap-combobox-option");
+            if (!opt) return;
+            const dropdown = opt.closest(".ap-task-resp-dropdown");
+            if (!dropdown) return;
+            e.preventDefault();
+            const idx = Number(dropdown.dataset.idx);
+            if (Number.isNaN(idx) || !state.wizard.tasks[idx]) return;
+            const id = opt.dataset.respId || "";
+            const label = opt.dataset.respLabel || "";
+            state.wizard.tasks[idx].apt_responsible = id;
+            const input = dropdown.closest(".ap-task-resp-combobox")?.querySelector(".ap-task-resp-search");
+            if (input) input.value = label;
+            dropdown.classList.add("d-none");
         });
 
         wizTasksTbody.addEventListener("change", (e) => {
             const idx = Number(e.target.dataset.idx);
             if (Number.isNaN(idx) || !state.wizard.tasks[idx]) return;
-            if (e.target.classList.contains("ap-task-select-resp")) {
-                state.wizard.tasks[idx].apt_responsible = e.target.value;
-            } else if (e.target.classList.contains("ap-task-select-status")) {
+            if (e.target.classList.contains("ap-task-select-status")) {
                 state.wizard.tasks[idx].apt_status = e.target.value;
             }
         });
 
-        // Punto 5: Confirmar antes de eliminar una fila de acción con datos
         wizTasksTbody.addEventListener("click", (e) => {
             const btn = e.target.closest("[data-remove-idx]");
             if (!btn) return;
@@ -1887,7 +2211,6 @@ function bindEvents() {
         }
     });
 
-    // Punto 5 (Sección 12): Confirmar antes de cancelar un plan
     document.getElementById("det-change-status")?.addEventListener("change", async (e) => {
         const plan = state.currentDetail?.plan;
         if (!plan) return;
@@ -1920,26 +2243,83 @@ function bindEvents() {
         }
     });
 
-    document.getElementById("det-tasks-tbody")?.addEventListener("change", async (e) => {
-        if (!e.target.classList.contains("ap-detail-task-status")) return;
-        const plan = state.currentDetail?.plan;
-        const taskName = e.target.dataset.taskName;
-        if (!plan || !taskName) return;
-        try {
-            const updated = await callBackend(
-                "update_task_status",
-                { plan_name: plan.name, task_name: taskName, new_status: e.target.value },
-                "POST"
-            );
-            if (updated && updated.plan) {
-                state.currentDetail = updated;
-                renderPlanDetailView(updated.plan, updated.compatible_surveys || []);
-                showNotification("Estado de la acción actualizado.", "success");
+    const detTasksTbody = document.getElementById("det-tasks-tbody");
+    if (detTasksTbody) {
+        detTasksTbody.addEventListener("change", async (e) => {
+            if (!e.target.classList.contains("ap-detail-task-status")) return;
+            const plan = state.currentDetail?.plan;
+            const taskName = e.target.dataset.taskName;
+            if (!plan || !taskName) return;
+            try {
+                const updated = await callBackend(
+                    "update_task_status",
+                    { plan_name: plan.name, task_name: taskName, new_status: e.target.value },
+                    "POST"
+                );
+                if (updated && updated.plan) {
+                    state.currentDetail = updated;
+                    renderPlanDetailView(updated.plan, updated.compatible_surveys || []);
+                    showNotification("Estado de la acción actualizado.", "success");
+                }
+            } catch (err) {
+                showNotification("No se pudo actualizar la acción.", "error");
             }
-        } catch (err) {
-            showNotification("No se pudo actualizar la acción.", "error");
-        }
-    });
+        });
+
+        // Abrir/cerrar notas y guardar nuevos comentarios en acciones del detalle
+        detTasksTbody.addEventListener("click", async (e) => {
+            const toggleBtn = e.target.closest(".ap-toggle-task-notes");
+            if (toggleBtn) {
+                const taskName = toggleBtn.dataset.taskName;
+                if (!taskName) return;
+                if (state.openNoteTaskNames.has(taskName)) {
+                    state.openNoteTaskNames.delete(taskName);
+                } else {
+                    state.openNoteTaskNames.add(taskName);
+                }
+                const notesRow = detTasksTbody.querySelector(`tr[data-notes-row="${CSS.escape(taskName)}"]`);
+                if (notesRow) {
+                    notesRow.classList.toggle("d-none", !state.openNoteTaskNames.has(taskName));
+                }
+                return;
+            }
+
+            const saveBtn = e.target.closest(".ap-btn-save-task-note");
+            if (saveBtn) {
+                const plan = state.currentDetail?.plan;
+                const taskName = saveBtn.dataset.taskName;
+                if (!plan || !taskName) return;
+
+                const inputEl = detTasksTbody.querySelector(
+                    `.ap-task-note-input[data-task-name="${CSS.escape(taskName)}"]`
+                );
+                const commentText = (inputEl?.value || "").trim();
+                if (!commentText) {
+                    showNotification("Escribe una nota o comentario antes de guardar.", "error");
+                    return;
+                }
+
+                saveBtn.disabled = true;
+                try {
+                    const updated = await callBackend(
+                        "add_task_comment",
+                        { plan_name: plan.name, task_name: taskName, comment_text: commentText },
+                        "POST"
+                    );
+                    if (updated && updated.plan) {
+                        state.currentDetail = updated;
+                        state.openNoteTaskNames.add(taskName);
+                        renderPlanDetailView(updated.plan, updated.compatible_surveys || []);
+                        showNotification("Nota agregada correctamente.", "success");
+                    }
+                } catch (err) {
+                    showNotification("No fue posible guardar la nota.", "error");
+                } finally {
+                    saveBtn.disabled = false;
+                }
+            }
+        });
+    }
 
     document.getElementById("btn-evaluate-impact")?.addEventListener("click", async () => {
         const plan = state.currentDetail?.plan;

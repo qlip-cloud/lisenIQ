@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, formatdate, getdate, now_datetime, nowdate
+from frappe.utils import cint, flt, format_datetime, formatdate, getdate, now_datetime, nowdate
 from liseniq.utils.login_util import get_current_active_company, global_website_context
 
 STANDARD_CATEGORIES = [
@@ -28,6 +28,7 @@ STANDARD_GOAL_STATUSES = [
 ]
 STANDARD_SCOPE_TYPES = ["Medición", "Tema", "Dimensión", "Pregunta"]
 STANDARD_TASK_STATUSES = ["Pendiente", "En progreso", "Finalizada"]
+STANDARD_GOAL_TYPES = ["Cuantitativa", "Cualitativa"]
 
 DEFAULT_SCALE_MIN = 1.0
 DEFAULT_SCALE_MAX = 5.0
@@ -301,6 +302,7 @@ def _get_filter_options(company: Optional[str]) -> Dict[str, Any]:
         "priorities": _get_action_plan_catalog_values("AP_PRIORITY", STANDARD_PRIORITIES),
         "scope_types": _get_action_plan_catalog_values("AP_SCOPE_TYPE", STANDARD_SCOPE_TYPES),
         "task_statuses": _get_action_plan_catalog_values("AP_TASK_STATUS", STANDARD_TASK_STATUSES),
+        "goal_types": STANDARD_GOAL_TYPES,
         "responsibles": _get_company_contacts(company),
         "surveys": _get_company_finalized_surveys(company),
         "years": _get_available_years(company),
@@ -414,6 +416,14 @@ def _fetch_dashboard_data(
         "overdue_tasks": cint(kpi_raw.get("overdue_tasks")),
     }
 
+    has_goal_type = frappe.db.has_column("qp_IQ_ActionPlan", "ap_goal_type")
+    has_qual_goal = frappe.db.has_column("qp_IQ_ActionPlan", "ap_qualitative_goal")
+    extra_cols = ""
+    if has_goal_type:
+        extra_cols += ", ap.ap_goal_type"
+    if has_qual_goal:
+        extra_cols += ", ap.ap_qualitative_goal"
+
     list_sql = f"""
         SELECT
             ap.name,
@@ -454,6 +464,7 @@ def _fetch_dashboard_data(
             ap.ap_start_date,
             ap.ap_target_date,
             ap.modified
+            {extra_cols}
         FROM `tabqp_IQ_ActionPlan` ap
         LEFT JOIN `tabqp_IQ_Survey` s ON s.name = ap.ap_origin_survey
         LEFT JOIN `tabqp_IQ_TemplateCategory` tc ON tc.name = ap.ap_category
@@ -492,7 +503,7 @@ def _fetch_dashboard_data(
             except Exception:
                 is_target_overdue = False
 
-        scope_type = r.get("ap_scope_type") or "Medición"
+        scope_type = (r.get("ap_scope_type") or "").strip()
         scope_label = (r.get("ap_scope_label") or "").strip()
         if not scope_label:
             scope_label = _resolve_scope_display_label(
@@ -515,6 +526,8 @@ def _fetch_dashboard_data(
                 "ap_priority": r.get("ap_priority") or "Media",
                 "ap_status": r.get("ap_status") or "Borrador",
                 "ap_goal_status": r.get("ap_goal_status") or "Pendiente de evaluación",
+                "ap_goal_type": (r.get("ap_goal_type") or "").strip() if has_goal_type else "",
+                "ap_qualitative_goal": (r.get("ap_qualitative_goal") or "").strip() if has_qual_goal else "",
                 "ap_responsible": r.get("ap_responsible") or "",
                 "responsible_name": r.get("responsible_name") or "-",
                 "ap_origin_survey": r.get("ap_origin_survey") or "",
@@ -575,7 +588,6 @@ def _extract_tokens_from_field(raw_val: Any) -> Set[str]:
     if not raw_val:
         return tokens
 
-    # Si el campo viene almacenado como texto o JSON (ej. lista/objeto serializado)
     if isinstance(raw_val, str):
         text = raw_val.strip()
         if not text:
@@ -607,7 +619,6 @@ def _extract_tokens_from_field(raw_val: Any) -> Set[str]:
             tokens.add(text)
         return tokens
 
-    # Si el campo es una tabla hija (lista de Documentos o diccionarios)
     if isinstance(raw_val, (list, tuple, set)):
         for item in raw_val:
             if isinstance(item, str):
@@ -698,7 +709,6 @@ def _get_survey_linked_scope_data(survey_names: List[str], company: str) -> Dict
     if not question_id_set:
         return empty_result
 
-    # Filtramos qn_status solo si la columna existe en el esquema del sitio
     status_clause = ""
     if frappe.db.has_column("qp_IQ_Question", "qn_status"):
         status_clause = "AND IFNULL(q.qn_status, 'Activa') NOT IN ('Archivada', 'Eliminada')"
@@ -851,7 +861,6 @@ def _calculate_survey_scope_average(
     if not valid_questions_data:
         return None
 
-    # Mapeamos los títulos de demográficos para agrupar por dt_title igual que en los gráficos generales
     demo_types = frappe.get_all(
         "qp_IQ_DemographicType",
         fields=["name", "dt_title"],
@@ -865,8 +874,8 @@ def _calculate_survey_scope_average(
 
     target_dim_title = (dimension_label or "").strip().lower()
     target_topic_title = (topic_label or "").strip().lower()
+    effective_scope = (scope_type or "").strip() or "Medición"
 
-    # Filtramos las preguntas que corresponden al alcance seleccionado
     target_questions: Set[str] = set()
     nps_questions: Set[str] = set()
 
@@ -875,14 +884,14 @@ def _calculate_survey_scope_average(
         if q.qn_type in nps_types:
             nps_questions.add(q_id)
 
-        if scope_type == "Medición":
+        if effective_scope == "Medición":
             target_questions.add(q_id)
-        elif scope_type == "Tema":
+        elif effective_scope == "Tema":
             q_topic = (q.qp_topic or "").strip()
             q_topic_title = demo_title_map.get(q_topic, "")
             if q_topic == topic or (target_topic_title and q_topic_title == target_topic_title):
                 target_questions.add(q_id)
-        elif scope_type == "Dimensión":
+        elif effective_scope == "Dimensión":
             q_dim = (q.qn_demographic or "").strip()
             q_dim_title = demo_title_map.get(q_dim, "")
             match_dim = q_dim == dimension or (target_dim_title and q_dim_title == target_dim_title)
@@ -894,7 +903,7 @@ def _calculate_survey_scope_average(
                         target_questions.add(q_id)
                 else:
                     target_questions.add(q_id)
-        elif scope_type == "Pregunta":
+        elif effective_scope == "Pregunta":
             if q_id == question:
                 target_questions.add(q_id)
 
@@ -912,7 +921,6 @@ def _calculate_survey_scope_average(
     total_score = 0.0
     total_answers = 0
 
-    # Promedio simple de todas las respuestas válidas para las preguntas del alcance
     for resp_json in survey_responses:
         if not resp_json:
             continue
@@ -1053,7 +1061,6 @@ def get_survey_scope_options(
     topic_filter = (topic or "").strip()
     dim_filter = (dimension or "").strip()
 
-    # Filtramos las dimensiones estrictamente según el tema seleccionado
     if topic_filter:
         dimensions = [
             d
@@ -1087,9 +1094,8 @@ def _compute_official_score(
     question: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Calcula y valida el puntaje inicial oficial según la medición y el nivel de alcance (RN-04, RN-15 y Sección 12),
-    usando el promedio simple de las respuestas en Survey Response (escala 1-5), igual que los gráficos generales.
-    Si el elemento seleccionado no existe o no dispone de respuestas, retorna has_score = False.
+    Calcula y valida el puntaje inicial oficial según la medición y el nivel de alcance,
+    usando el promedio simple de las respuestas en Survey Response (escala 1-5).
     """
     no_score_msg = _(
         "No hay un resultado disponible para este elemento en la medición seleccionada. Elige otro alcance o verifica los resultados."
@@ -1111,11 +1117,12 @@ def _compute_official_score(
             "message": no_score_msg,
         }
 
+    effective_scope = (scope_type or "").strip() or "Medición"
     resolved_topic = (topic or "").strip()
     resolved_dim = (dimension or "").strip()
     resolved_question = (question or "").strip()
 
-    if scope_type in ("Tema", "Dimensión", "Pregunta") and resolved_topic:
+    if effective_scope in ("Tema", "Dimensión", "Pregunta") and resolved_topic:
         if not frappe.db.exists("qp_IQ_DemographicType", resolved_topic):
             return {
                 "has_score": False,
@@ -1132,7 +1139,7 @@ def _compute_official_score(
                 "message": no_score_msg,
             }
 
-    if scope_type == "Dimensión" and resolved_dim:
+    if effective_scope == "Dimensión" and resolved_dim:
         if not frappe.db.exists("qp_IQ_DemographicType", resolved_dim):
             return {
                 "has_score": False,
@@ -1149,7 +1156,7 @@ def _compute_official_score(
                 "message": no_score_msg,
             }
 
-    if scope_type == "Pregunta" and resolved_question:
+    if effective_scope == "Pregunta" and resolved_question:
         q_fields = ["name", "qn_demographic", "qp_topic", "qn_statement"]
         has_status_col = frappe.db.has_column("qp_IQ_Question", "qn_status")
         if has_status_col:
@@ -1200,16 +1207,15 @@ def _compute_official_score(
     survey_label = frappe.db.get_value("qp_IQ_Survey", survey_name, "su_name") or survey_name or ""
     scope_label = _resolve_scope_display_label(
         origin_survey_name=survey_label,
-        scope_type=scope_type,
+        scope_type=effective_scope,
         dimension=resolved_dim or None,
         topic=resolved_topic or None,
         question=resolved_question or None,
     )
 
-    # Calculamos el promedio simple directamente desde Survey Response (misma lógica que gráficos generales)
     avg_score = _calculate_survey_scope_average(
         survey_name=survey_name,
-        scope_type=scope_type,
+        scope_type=effective_scope,
         dimension=resolved_dim,
         dimension_label=dimension_label,
         topic=resolved_topic,
@@ -1253,14 +1259,21 @@ def _compute_official_score(
 @frappe.whitelist()
 def get_scope_initial_score(
     survey_name: str,
-    scope_type: str = "Medición",
+    scope_type: str = "",
     dimension: Optional[str] = None,
     topic: Optional[str] = None,
     question: Optional[str] = None,
 ) -> Dict[str, Any]:
     company = _require_active_company()
     if not survey_name:
-        frappe.throw(_("Selecciona una medición de origen."))
+        return {
+            "has_score": False,
+            "initial_score": None,
+            "scale_min": DEFAULT_SCALE_MIN,
+            "scale_max": DEFAULT_SCALE_MAX,
+            "scope_label": "",
+            "message": "",
+        }
 
     survey_owner = frappe.db.get_value("qp_IQ_Survey", survey_name, "su_owner")
     if survey_owner and survey_owner != company:
@@ -1311,9 +1324,8 @@ def _recalculate_plan_task_counters(doc) -> None:
 @frappe.whitelist()
 def save_action_plan(payload: Any) -> Dict[str, Any]:
     """
-    Crea o actualiza un plan en `qp_IQ_ActionPlan` y sus acciones en `qp_IQ_ActionPlanTask`
-    validando la jerarquía Tema -> Dimensión -> Pregunta, la pertenencia a la empresa
-    y el enlace de `ap_category` hacia `qp_IQ_TemplateCategory`.
+    Crea o actualiza un plan en `qp_IQ_ActionPlan` y sus acciones en `qp_IQ_ActionPlanTask`.
+    Soporta alcance opcional, meta opcional (cuantitativa o cualitativa) e indicador/apoyo en acciones.
     """
     company = _require_active_company()
 
@@ -1337,7 +1349,7 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
         doc.ap_status = "Borrador"
         doc.ap_goal_status = "Pendiente de evaluación"
 
-    # Paso 1: Información General (ap_category es Link a qp_IQ_TemplateCategory)
+    # Paso 1: Información General
     doc.ap_name = (data.get("ap_name") or "").strip()
     raw_category = (data.get("ap_category") or "").strip()
     cat_field = frappe.get_meta("qp_IQ_ActionPlan").get_field("ap_category")
@@ -1361,9 +1373,9 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
     if resp_company != company:
         frappe.throw(_("El responsable seleccionado no pertenece a la empresa activa."), frappe.PermissionError)
 
-    # Paso 2: Alcance (jerarquía Tema -> Dimensión -> Pregunta)
+    # Paso 2: Alcance (Tipo de alcance es opcional; si se elige, sigue Tema -> Dimensión -> Pregunta)
     doc.ap_origin_survey = (data.get("ap_origin_survey") or "").strip()
-    doc.ap_scope_type = (data.get("ap_scope_type") or "Medición").strip()
+    doc.ap_scope_type = (data.get("ap_scope_type") or "").strip() or None
     doc.ap_topic = (data.get("ap_topic") or "").strip() or None
     doc.ap_dimension = (data.get("ap_dimension") or "").strip() or None
     doc.ap_question = (data.get("ap_question") or "").strip() or None
@@ -1388,52 +1400,79 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
         if not doc.ap_dimension and q_meta.get("qn_demographic"):
             doc.ap_dimension = q_meta.get("qn_demographic")
 
-    # Sección 6 y 12: Validar que exista puntaje disponible para el alcance elegido
-    score_check = _compute_official_score(
-        survey_name=doc.ap_origin_survey,
-        scope_type=doc.ap_scope_type,
-        dimension=doc.ap_dimension,
-        topic=doc.ap_topic,
-        question=doc.ap_question,
-    )
-    if not score_check.get("has_score"):
-        frappe.throw(
-            score_check.get("message")
-            or _("No hay un resultado disponible para este elemento en la medición seleccionada.")
-        )
-
     survey_label = frappe.db.get_value("qp_IQ_Survey", doc.ap_origin_survey, "su_name") or doc.ap_origin_survey
     doc.ap_scope_label = _resolve_scope_display_label(
         origin_survey_name=survey_label,
-        scope_type=doc.ap_scope_type,
+        scope_type=doc.ap_scope_type or "Medición",
         dimension=doc.ap_dimension,
         topic=doc.ap_topic,
         question=doc.ap_question,
     )
 
-    # Paso 3: Meta (usa siempre la escala oficial devuelta por _compute_official_score)
+    # Paso 3: Meta (Opcional; puede ser Cuantitativa o Cualitativa)
+    goal_type = (data.get("ap_goal_type") or "").strip()
+    qualitative_goal = (data.get("ap_qualitative_goal") or "").strip()
+
+    score_check = _compute_official_score(
+        survey_name=doc.ap_origin_survey,
+        scope_type=doc.ap_scope_type or "Medición",
+        dimension=doc.ap_dimension,
+        topic=doc.ap_topic,
+        question=doc.ap_question,
+    )
+
     scale_min = flt(
         score_check.get("scale_min") if score_check.get("scale_min") is not None else DEFAULT_SCALE_MIN, 2
     )
     scale_max = flt(
         score_check.get("scale_max") if score_check.get("scale_max") is not None else DEFAULT_SCALE_MAX, 2
     )
-    initial_score = flt(score_check.get("initial_score"), 2)
-    target_score = flt(data.get("ap_target_score"), 2)
 
-    if target_score < scale_min or target_score > scale_max:
-        frappe.throw(_("El puntaje objetivo debe estar entre {0} y {1}.").format(scale_min, scale_max))
+    if goal_type == "Cuantitativa":
+        if not score_check.get("has_score"):
+            frappe.throw(
+                score_check.get("message")
+                or _("No hay un resultado numérico disponible para definir una meta cuantitativa en este alcance.")
+            )
+        initial_score = flt(score_check.get("initial_score"), 2)
+        target_score = flt(data.get("ap_target_score"), 2)
+        if target_score < scale_min or target_score > scale_max:
+            frappe.throw(_("El puntaje objetivo debe estar entre {0} y {1}.").format(scale_min, scale_max))
 
-    doc.ap_scale_min = scale_min
-    doc.ap_scale_max = scale_max
-    doc.ap_initial_score = initial_score
-    doc.ap_target_score = target_score
-    doc.ap_expected_increment = flt(target_score - initial_score, 2)
+        doc.ap_scale_min = scale_min
+        doc.ap_scale_max = scale_max
+        doc.ap_initial_score = initial_score
+        doc.ap_target_score = target_score
+        doc.ap_expected_increment = flt(target_score - initial_score, 2)
+    elif goal_type == "Cualitativa":
+        if not qualitative_goal:
+            frappe.throw(_("Describe la meta cualitativa o selecciona 'Sin meta'."))
+        doc.ap_scale_min = scale_min
+        doc.ap_scale_max = scale_max
+        doc.ap_initial_score = flt(score_check.get("initial_score"), 2) if score_check.get("has_score") else 0.0
+        doc.ap_target_score = 0.0
+        doc.ap_expected_increment = 0.0
+    else:
+        # Sin meta definida (opcional)
+        doc.ap_scale_min = scale_min
+        doc.ap_scale_max = scale_max
+        doc.ap_initial_score = flt(score_check.get("initial_score"), 2) if score_check.get("has_score") else 0.0
+        doc.ap_target_score = 0.0
+        doc.ap_expected_increment = 0.0
+
+    if frappe.db.has_column("qp_IQ_ActionPlan", "ap_goal_type"):
+        doc.ap_goal_type = goal_type or None
+    if frappe.db.has_column("qp_IQ_ActionPlan", "ap_qualitative_goal"):
+        doc.ap_qualitative_goal = qualitative_goal if goal_type == "Cualitativa" else None
+
     if data.get("ap_expected_eval_date"):
         doc.ap_expected_eval_date = data.get("ap_expected_eval_date")
 
-    # Paso 4: Acciones (HU-04: No guardar acción sin nombre, responsable, fecha compromiso y estado)
+    # Paso 4: Acciones (incluye indicador/resultado esperado y apoyo/recurso requerido)
     valid_task_statuses = _get_action_plan_catalog_values("AP_TASK_STATUS", STANDARD_TASK_STATUSES)
+    has_expected_result = frappe.db.has_column("qp_IQ_ActionPlanTask", "apt_expected_result")
+    has_required_support = frappe.db.has_column("qp_IQ_ActionPlanTask", "apt_required_support")
+
     tasks_input = data.get("tasks") or []
     doc.set("ap_tasks", [])
     for idx, t in enumerate(tasks_input, start=1):
@@ -1453,16 +1492,19 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
         if frappe.db.get_value("Contact", resp, "custom_company") != company:
             frappe.throw(_("El responsable de la acción '{0}' no pertenece a la empresa activa.").format(title))
 
-        doc.append(
-            "ap_tasks",
-            {
-                "apt_title": title,
-                "apt_responsible": resp,
-                "apt_due_date": due_date,
-                "apt_status": status if status in valid_task_statuses else (valid_task_statuses[0] if valid_task_statuses else "Pendiente"),
-                "apt_description": (t.get("apt_description") or "").strip(),
-            },
-        )
+        row_payload: Dict[str, Any] = {
+            "apt_title": title,
+            "apt_responsible": resp,
+            "apt_due_date": due_date,
+            "apt_status": status if status in valid_task_statuses else (valid_task_statuses[0] if valid_task_statuses else "Pendiente"),
+            "apt_description": (t.get("apt_description") or "").strip(),
+        }
+        if has_expected_result:
+            row_payload["apt_expected_result"] = (t.get("apt_expected_result") or "").strip()
+        if has_required_support:
+            row_payload["apt_required_support"] = (t.get("apt_required_support") or "").strip()
+
+        doc.append("ap_tasks", row_payload)
 
     if is_edit:
         requested_status = (data.get("ap_status") or doc.ap_status or "Borrador").strip()
@@ -1488,7 +1530,48 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
     }
 
 
-# Obtiene el detalle completo de un plan, sus tareas y las mediciones posteriores compatibles
+# Obtiene los comentarios nativos de Frappe asociados a una lista de tareas (en una sola consulta)
+def _get_tasks_comments_map(task_names: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    comments_map: Dict[str, List[Dict[str, Any]]] = {}
+    if not task_names:
+        return comments_map
+
+    rows = frappe.db.sql(
+        """
+        SELECT
+            name,
+            reference_name,
+            content,
+            COALESCE(NULLIF(TRIM(comment_by), ''), owner) AS author,
+            creation
+        FROM `tabComment`
+        WHERE reference_doctype = 'qp_IQ_ActionPlanTask'
+          AND reference_name IN %(task_names)s
+          AND comment_type = 'Comment'
+        ORDER BY creation ASC
+        """,
+        {"task_names": tuple(task_names)},
+        as_dict=True,
+    )
+
+    for r in rows:
+        t_name = r.get("reference_name")
+        if not t_name:
+            continue
+        comments_map.setdefault(t_name, []).append(
+            {
+                "name": r.get("name"),
+                "author": r.get("author") or "Usuario",
+                "content": (r.get("content") or "").strip(),
+                "creation_formatted": format_datetime(r.get("creation"), "dd MMM yyyy HH:mm")
+                if r.get("creation")
+                else "",
+            }
+        )
+    return comments_map
+
+
+# Obtiene el detalle completo de un plan, sus tareas (con notas/comentarios) y las mediciones compatibles
 @frappe.whitelist()
 def get_action_plan_detail(name: str) -> Dict[str, Any]:
     company = _require_active_company()
@@ -1528,15 +1611,19 @@ def get_action_plan_detail(name: str) -> Dict[str, Any]:
 
     scope_display = _resolve_scope_display_label(
         origin_survey_name=origin_survey_name,
-        scope_type=doc.ap_scope_type,
+        scope_type=doc.ap_scope_type or "Medición",
         dimension=doc.ap_dimension,
         topic=doc.ap_topic,
         question=doc.ap_question,
     )
 
+    task_rows = doc.get("ap_tasks") or []
+    task_names = [row.name for row in task_rows if row.name]
+    comments_map = _get_tasks_comments_map(task_names)
+
     tasks_list = []
     today = getdate(nowdate())
-    for row in doc.get("ap_tasks") or []:
+    for row in task_rows:
         is_overdue = False
         if row.apt_due_date and row.apt_status != "Finalizada":
             try:
@@ -1547,6 +1634,8 @@ def get_action_plan_detail(name: str) -> Dict[str, Any]:
             {
                 "name": row.name,
                 "apt_title": row.apt_title,
+                "apt_expected_result": (row.get("apt_expected_result") or "").strip(),
+                "apt_required_support": (row.get("apt_required_support") or "").strip(),
                 "apt_responsible": row.apt_responsible,
                 "responsible_name": contacts_map.get(row.apt_responsible, row.apt_responsible),
                 "apt_due_date": str(row.apt_due_date or ""),
@@ -1555,12 +1644,22 @@ def get_action_plan_detail(name: str) -> Dict[str, Any]:
                 "apt_description": row.apt_description or "",
                 "apt_completed_on": str(row.apt_completed_on or ""),
                 "is_overdue": is_overdue,
+                "comments": comments_map.get(row.name, []),
             }
         )
 
     compatible_surveys = [
         s for s in _get_company_finalized_surveys(company) if s["id"] != doc.ap_origin_survey
     ]
+
+    # Determinamos el tipo de meta efectivo (compatible con planes creados antes del ajuste)
+    goal_type = (doc.get("ap_goal_type") or "").strip()
+    qualitative_goal = (doc.get("ap_qualitative_goal") or "").strip()
+    if not goal_type:
+        if qualitative_goal:
+            goal_type = "Cualitativa"
+        elif flt(doc.ap_target_score) > 0:
+            goal_type = "Cuantitativa"
 
     return {
         "plan": {
@@ -1581,7 +1680,7 @@ def get_action_plan_detail(name: str) -> Dict[str, Any]:
             "ap_description": doc.ap_description or "",
             "ap_origin_survey": doc.ap_origin_survey,
             "origin_survey_name": origin_survey_name,
-            "ap_scope_type": doc.ap_scope_type,
+            "ap_scope_type": doc.ap_scope_type or "",
             "ap_dimension": doc.ap_dimension or "",
             "dimension_label": dimension_label,
             "ap_topic": doc.ap_topic or "",
@@ -1589,6 +1688,8 @@ def get_action_plan_detail(name: str) -> Dict[str, Any]:
             "ap_question": doc.ap_question or "",
             "question_label": question_label,
             "ap_scope_label": scope_display,
+            "ap_goal_type": goal_type,
+            "ap_qualitative_goal": qualitative_goal,
             "ap_initial_score": flt(doc.ap_initial_score, 2),
             "ap_target_score": flt(doc.ap_target_score, 2),
             "ap_expected_increment": flt(doc.ap_expected_increment, 2),
@@ -1616,6 +1717,43 @@ def get_action_plan_detail(name: str) -> Dict[str, Any]:
         },
         "compatible_surveys": compatible_surveys,
     }
+
+
+# Agrega una nota o comentario a una acción específica usando el DocType nativo Comment de Frappe
+@frappe.whitelist()
+def add_task_comment(plan_name: str, task_name: str, comment_text: str) -> Dict[str, Any]:
+    company = _require_active_company()
+    doc = frappe.get_doc("qp_IQ_ActionPlan", plan_name)
+    if doc.ap_company != company:
+        frappe.throw(_("No tienes permisos sobre este plan."), frappe.PermissionError)
+
+    clean_text = (comment_text or "").strip()
+    if not clean_text:
+        frappe.throw(_("Escribe una nota o comentario antes de guardar."))
+
+    task_exists = any(row.name == task_name for row in (doc.get("ap_tasks") or []))
+    if not task_exists:
+        frappe.throw(_("No se encontró la acción indicada en este plan."))
+
+    author_name = (
+        frappe.db.get_value("User", frappe.session.user, "full_name") or frappe.session.user
+    )
+
+    comment_doc = frappe.get_doc(
+        {
+            "doctype": "Comment",
+            "comment_type": "Comment",
+            "reference_doctype": "qp_IQ_ActionPlanTask",
+            "reference_name": task_name,
+            "comment_email": frappe.session.user,
+            "comment_by": author_name,
+            "content": clean_text,
+        }
+    )
+    comment_doc.insert(ignore_permissions=True)
+    frappe.db.commit()
+
+    return get_action_plan_detail(plan_name)
 
 
 # Actualiza el estado de una tarea individual y recalcula el avance del plan
@@ -1693,7 +1831,7 @@ def evaluate_plan_impact(plan_name: str, comparison_survey: str) -> Dict[str, An
 
     score_info = _compute_official_score(
         survey_name=comparison_survey,
-        scope_type=doc.ap_scope_type,
+        scope_type=doc.ap_scope_type or "Medición",
         dimension=doc.ap_dimension,
         topic=doc.ap_topic,
         question=doc.ap_question,

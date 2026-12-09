@@ -196,7 +196,7 @@
                 <p class="text-muted small mb-0 mt-2">Cargando planes de acción...</p>
             </div>
 
-            <!-- Tabla de planes de acción con columna Alcance (Sección 5.1) -->
+            <!-- Tabla de planes de acción -->
             <div id="ap-table-container" class="table-responsive">
                 <table class="table ap-table mb-0" aria-label="Listado de Planes de Acción">
                     <thead>
@@ -334,8 +334,17 @@
                         <select id="wiz-priority" class="ap-select-box ap-select-box--form"></select>
                     </div>
                     <div class="ap-field-group">
-                        <label for="wiz-responsible" class="ap-field-label">Responsable <span class="ap-req">*</span></label>
-                        <select id="wiz-responsible" class="ap-select-box ap-select-box--form"></select>
+                        <label for="wiz-responsible-search" class="ap-field-label">Responsable <span class="ap-req">*</span></label>
+                        <div class="ap-combobox">
+                            <input
+                                id="wiz-responsible-search"
+                                type="text"
+                                class="ap-input-box"
+                                placeholder="Escribe el nombre para filtrar..."
+                                autocomplete="off">
+                            <input id="wiz-responsible" type="hidden">
+                            <div id="wiz-responsible-dropdown" class="ap-combobox-dropdown d-none"></div>
+                        </div>
                     </div>
                 </div>
 
@@ -351,7 +360,7 @@
                 </div>
             </div>
 
-            <!-- Paso 2: Alcance (jerarquía Tema -> Dimensión -> Pregunta) -->
+            <!-- Paso 2: Alcance (Tipo de alcance opcional; jerarquía Tema -> Dimensión -> Pregunta) -->
             <div class="ap-wizard-pane d-none" data-step-pane="2">
                 <div class="ap-field-group">
                     <label for="wiz-survey" class="ap-field-label">Medición <span class="ap-req">*</span></label>
@@ -359,7 +368,9 @@
                 </div>
 
                 <div class="ap-field-group">
-                    <label for="wiz-scope-type" class="ap-field-label">Tipo de alcance <span class="ap-req">*</span></label>
+                    <label for="wiz-scope-type" class="ap-field-label">
+                        Tipo de alcance <span class="ap-opt-tag">(opcional)</span>
+                    </label>
                     <select id="wiz-scope-type" class="ap-select-box ap-select-box--form"></select>
                 </div>
 
@@ -385,56 +396,115 @@
 
                 <div class="ap-info-banner mt-3">
                     <i class="fa fa-info-circle ap-info-banner-icon" aria-hidden="true"></i>
-                    <span>El alcance define qué resultado se comparará al re-medir. Puedes ajustarlo hasta que el plan esté en ejecución.</span>
+                    <span>El tipo de alcance es opcional. Si lo seleccionas, define qué resultado se comparará al re-medir.</span>
                 </div>
             </div>
 
-            <!-- Paso 3: Meta -->
+            <!-- Paso 3: Meta (Tarjetas seleccionables: Cuantitativa, Cualitativa, Sin meta) -->
             <div class="ap-wizard-pane d-none" data-step-pane="3">
                 <div class="mb-4">
-                    <h3 class="ap-pane-heading">Meta del plan</h3>
-                    <p class="ap-pane-subheading">Define el puntaje que buscas alcanzar en la próxima medición.</p>
+                    <h3 class="ap-pane-heading">Meta del plan <span class="ap-opt-tag">(opcional)</span></h3>
+                    <p class="ap-pane-subheading mb-0">Elige el tipo de meta que quieres definir.</p>
                 </div>
 
-                <div class="ap-goal-cards-grid">
-                    <div class="ap-goal-metric-card">
-                        <span class="ap-goal-card-tag">RESULTADO ACTUAL</span>
-                        <strong id="wiz-initial-score-display" class="ap-goal-big-num">0.00</strong>
-                        <span id="wiz-scope-caption" class="ap-goal-card-caption">Resultado base del alcance elegido</span>
+                <input id="wiz-goal-type" type="hidden" value="">
+
+                <div id="wiz-goal-type-cards" class="ap-goal-type-grid" role="radiogroup" aria-label="Tipo de meta">
+                    <button
+                        type="button"
+                        class="ap-goal-type-card"
+                        data-goal-type="Cuantitativa"
+                        role="radio"
+                        aria-checked="false">
+                        <span class="ap-goal-type-title">Cuantitativa</span>
+                        <span class="ap-goal-type-desc">Puntaje objetivo según la encuesta</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="ap-goal-type-card"
+                        data-goal-type="Cualitativa"
+                        role="radio"
+                        aria-checked="false">
+                        <span class="ap-goal-type-title">Cualitativa</span>
+                        <span class="ap-goal-type-desc">Resultado descriptivo esperado</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="ap-goal-type-card active"
+                        data-goal-type=""
+                        role="radio"
+                        aria-checked="true">
+                        <span class="ap-goal-type-title">Sin meta</span>
+                        <span class="ap-goal-type-desc">Definir más adelante</span>
+                    </button>
+                </div>
+
+                <div id="wiz-goal-none-banner" class="ap-info-banner">
+                    <i class="fa fa-info-circle ap-info-banner-icon" aria-hidden="true"></i>
+                    <span>Puedes continuar sin definir una meta ahora y configurarla más adelante si lo requieres.</span>
+                </div>
+
+                <!-- Sección Meta Cuantitativa -->
+                <div id="wiz-goal-quant-section" class="d-none">
+                    <div id="wiz-quant-noscore-warn" class="ap-info-banner mb-3 d-none">
+                        <i class="fa fa-exclamation-circle ap-info-banner-icon" aria-hidden="true"></i>
+                        <span>No hay puntaje numérico disponible para el alcance actual. Puedes cambiar el alcance o usar una meta cualitativa.</span>
                     </div>
 
-                    <div class="ap-goal-metric-card ap-goal-metric-card--highlight">
-                        <span class="ap-goal-card-tag ap-goal-card-tag--purple">META</span>
-                        <input
-                            id="wiz-target-score"
-                            type="number"
-                            step="0.01"
-                            min="1"
-                            max="5"
-                            class="ap-goal-target-input"
-                            placeholder="4.50">
-                        <span id="wiz-scale-caption" class="ap-goal-card-caption">Puntaje objetivo (1-5)</span>
+                    <div class="ap-goal-cards-grid">
+                        <div class="ap-goal-metric-card">
+                            <span class="ap-goal-card-tag">RESULTADO ACTUAL</span>
+                            <strong id="wiz-initial-score-display" class="ap-goal-big-num">0.00</strong>
+                            <span id="wiz-scope-caption" class="ap-goal-card-caption">Resultado base del alcance elegido</span>
+                        </div>
+
+                        <div class="ap-goal-metric-card ap-goal-metric-card--highlight">
+                            <span class="ap-goal-card-tag ap-goal-card-tag--purple">META</span>
+                            <input
+                                id="wiz-target-score"
+                                type="number"
+                                step="0.01"
+                                min="1"
+                                max="5"
+                                class="ap-goal-target-input"
+                                placeholder="4.50">
+                            <span id="wiz-scale-caption" class="ap-goal-card-caption">Puntaje objetivo (1-5)</span>
+                        </div>
+
+                        <div class="ap-goal-metric-card">
+                            <span class="ap-goal-card-tag">INCREMENTO ESPERADO</span>
+                            <strong id="wiz-increment-display" class="ap-goal-big-num ap-goal-big-num--green">+0.00 (0.0%)</strong>
+                            <span class="ap-goal-card-caption">Puntos y % vs. resultado actual</span>
+                        </div>
                     </div>
 
-                    <div class="ap-goal-metric-card">
-                        <span class="ap-goal-card-tag">INCREMENTO ESPERADO</span>
-                        <strong id="wiz-increment-display" class="ap-goal-big-num ap-goal-big-num--green">+0.00</strong>
-                        <span class="ap-goal-card-caption">Puntos vs. resultado actual</span>
+                    <div class="ap-goal-progress-box mt-4">
+                        <div class="ap-goal-progress-top">
+                            <span class="ap-goal-progress-label">Progreso hacia la meta</span>
+                            <span id="wiz-goal-range-text" class="ap-goal-progress-range">0.00 &rarr; 0.00</span>
+                        </div>
+                        <div class="ap-goal-bar-track">
+                            <div id="wiz-goal-bar-fill" class="ap-goal-bar-fill" style="width: 0%;"></div>
+                        </div>
+                        <div class="ap-goal-scale-marks">
+                            <span id="wiz-scale-min-label">1</span>
+                            <span id="wiz-scale-mid-label">3</span>
+                            <span id="wiz-scale-max-label">5</span>
+                        </div>
                     </div>
                 </div>
 
-                <div class="ap-goal-progress-box mt-4">
-                    <div class="ap-goal-progress-top">
-                        <span class="ap-goal-progress-label">Progreso hacia la meta</span>
-                        <span id="wiz-goal-range-text" class="ap-goal-progress-range">0.00 &rarr; 0.00</span>
-                    </div>
-                    <div class="ap-goal-bar-track">
-                        <div id="wiz-goal-bar-fill" class="ap-goal-bar-fill" style="width: 0%;"></div>
-                    </div>
-                    <div class="ap-goal-scale-marks">
-                        <span id="wiz-scale-min-label">1</span>
-                        <span id="wiz-scale-mid-label">3</span>
-                        <span id="wiz-scale-max-label">5</span>
+                <!-- Sección Meta Cualitativa -->
+                <div id="wiz-goal-qual-section" class="d-none">
+                    <div class="ap-field-group mb-0">
+                        <label for="wiz-qualitative-goal" class="ap-field-label">Meta cualitativa</label>
+                        <textarea
+                            id="wiz-qualitative-goal"
+                            rows="4"
+                            class="ap-textarea-box"
+                            placeholder="Ej. Los colaboradores perciben mayor claridad en la comunicación de objetivos."></textarea>
                     </div>
                 </div>
             </div>
@@ -444,7 +514,7 @@
                 <div class="ap-pane-header-flex mb-3">
                     <div>
                         <h3 class="ap-pane-heading">Acciones del plan</h3>
-                        <p class="ap-pane-subheading mb-0">Agrega las acciones concretas para alcanzar la meta.</p>
+                        <p class="ap-pane-subheading mb-0">Agrega las acciones concretas, su indicador esperado y el apoyo requerido.</p>
                     </div>
                     <button type="button" id="btn-add-task-row" class="ap-btn-outline">
                         <i class="fa fa-plus mr-2" aria-hidden="true"></i>Agregar acción
@@ -455,11 +525,13 @@
                     <table class="table ap-tasks-table mb-0">
                         <thead>
                             <tr>
-                                <th style="width: 38%;">NOMBRE</th>
-                                <th style="width: 24%;">RESPONSABLE</th>
-                                <th style="width: 18%;">FECHA COMPROMISO</th>
-                                <th style="width: 15%;">ESTADO</th>
-                                <th style="width: 5%;"></th>
+                                <th style="min-width: 180px;">NOMBRE</th>
+                                <th style="min-width: 165px;">INDICADOR / RESULTADO ESPERADO</th>
+                                <th style="min-width: 165px;">APOYO / RECURSO REQUERIDO</th>
+                                <th style="min-width: 175px;">RESPONSABLE</th>
+                                <th style="min-width: 145px;">FECHA COMPROMISO</th>
+                                <th style="min-width: 130px;">ESTADO</th>
+                                <th style="width: 44px;"></th>
                             </tr>
                         </thead>
                         <tbody id="wiz-tasks-tbody"></tbody>
@@ -501,7 +573,7 @@
 
                     <div class="ap-summary-box">
                         <h4 class="ap-summary-box-title">META</h4>
-                        <div class="ap-summary-goal-flex">
+                        <div id="sum-goal-quant-wrap" class="ap-summary-goal-flex d-none">
                             <div class="ap-summary-score-pair">
                                 <div>
                                     <span class="ap-summary-score-label">Actual</span>
@@ -514,9 +586,16 @@
                                 </div>
                             </div>
                             <div class="text-right">
-                                <span class="ap-summary-score-label">Incremento</span>
-                                <strong id="sum-increment-score" class="ap-summary-score-val ap-summary-score-val--green">+0.00</strong>
+                                <span class="ap-summary-score-label">Incremento esperado</span>
+                                <strong id="sum-increment-score" class="ap-summary-score-val ap-summary-score-val--green">+0.00 (0.0%)</strong>
                             </div>
+                        </div>
+                        <div id="sum-goal-qual-wrap" class="ap-qualitative-box d-none">
+                            <span class="ap-summary-score-label mb-1">Meta cualitativa</span>
+                            <div id="sum-qualitative-goal">-</div>
+                        </div>
+                        <div id="sum-goal-none-wrap" class="text-muted small">
+                            Sin meta definida (opcional).
                         </div>
                     </div>
 
@@ -590,60 +669,72 @@
                     <span id="det-goal-badge" class="ap-pill-goal"></span>
                 </div>
 
-                <!-- Métricas completas de evaluación de impacto (Sección 9) -->
-                <div class="ap-summary-goal-flex mb-3">
-                    <div class="ap-summary-score-pair">
-                        <div>
-                            <span class="ap-summary-score-label">Inicial</span>
-                            <strong id="det-initial-score" class="ap-summary-score-val">0.00</strong>
+                <!-- Bloque Meta Cuantitativa -->
+                <div id="det-goal-quant-block">
+                    <div class="ap-summary-goal-flex mb-3">
+                        <div class="ap-summary-score-pair">
+                            <div>
+                                <span class="ap-summary-score-label">Inicial</span>
+                                <strong id="det-initial-score" class="ap-summary-score-val">0.00</strong>
+                            </div>
+                            <span class="ap-summary-arrow">&rarr;</span>
+                            <div>
+                                <span class="ap-summary-score-label">Meta</span>
+                                <strong id="det-target-score" class="ap-summary-score-val ap-summary-score-val--purple">0.00</strong>
+                            </div>
+                            <span class="ap-summary-arrow">&rarr;</span>
+                            <div>
+                                <span class="ap-summary-score-label">Posterior</span>
+                                <strong id="det-posterior-score" class="ap-summary-score-val">-</strong>
+                            </div>
                         </div>
-                        <span class="ap-summary-arrow">&rarr;</span>
-                        <div>
-                            <span class="ap-summary-score-label">Meta</span>
-                            <strong id="det-target-score" class="ap-summary-score-val ap-summary-score-val--purple">0.00</strong>
-                        </div>
-                        <span class="ap-summary-arrow">&rarr;</span>
-                        <div>
-                            <span class="ap-summary-score-label">Posterior</span>
-                            <strong id="det-posterior-score" class="ap-summary-score-val">-</strong>
+                        <div class="d-flex" style="gap: 1.25rem;">
+                            <div class="text-right">
+                                <span class="ap-summary-score-label">Variación observada</span>
+                                <strong id="det-variation-score" class="ap-summary-score-val ap-summary-score-val--green">-</strong>
+                            </div>
+                            <div class="text-right">
+                                <span class="ap-summary-score-label">Dif. vs Meta</span>
+                                <strong id="det-goal-diff-score" class="ap-summary-score-val">-</strong>
+                            </div>
                         </div>
                     </div>
-                    <div class="d-flex" style="gap: 1.25rem;">
-                        <div class="text-right">
-                            <span class="ap-summary-score-label">Variación observada</span>
-                            <strong id="det-variation-score" class="ap-summary-score-val ap-summary-score-val--green">-</strong>
+
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="ap-summary-score-label">Cumplimiento de la meta</span>
+                            <strong id="det-goal-achievement-pct" class="small" style="color: #7B24FF;">-</strong>
                         </div>
-                        <div class="text-right">
-                            <span class="ap-summary-score-label">Dif. vs Meta</span>
-                            <strong id="det-goal-diff-score" class="ap-summary-score-val">-</strong>
+                        <div class="ap-inline-bar-track">
+                            <div id="det-goal-achievement-bar" class="ap-inline-bar-fill" style="width: 0%;"></div>
                         </div>
+                    </div>
+
+                    <div class="ap-eval-selector-box">
+                        <label for="det-comparison-survey" class="ap-filter-upper-label">COMPARAR CON MEDICIÓN POSTERIOR COMPATIBLE</label>
+                        <div id="det-eval-controls" class="d-flex" style="gap: 0.5rem;">
+                            <select id="det-comparison-survey" class="ap-select-box flex-grow-1">
+                                <option value="">Seleccionar medición compatible...</option>
+                            </select>
+                            <button type="button" id="btn-evaluate-impact" class="ap-btn-primary">
+                                Evaluar meta
+                            </button>
+                        </div>
+                        <p id="det-no-compatible-msg" class="text-muted small mb-0 mt-2 d-none">
+                            Aún no hay una medición compatible disponible para evaluar la meta.
+                        </p>
                     </div>
                 </div>
 
-                <!-- Barra de porcentaje de cumplimiento de meta (0-100%) -->
-                <div class="mb-3">
-                    <div class="d-flex justify-content-between align-items-center mb-1">
-                        <span class="ap-summary-score-label">Cumplimiento de la meta</span>
-                        <strong id="det-goal-achievement-pct" class="small" style="color: #7B24FF;">-</strong>
-                    </div>
-                    <div class="ap-inline-bar-track">
-                        <div id="det-goal-achievement-bar" class="ap-inline-bar-fill" style="width: 0%;"></div>
-                    </div>
+                <!-- Bloque Meta Cualitativa -->
+                <div id="det-goal-qual-block" class="ap-qualitative-box d-none">
+                    <span class="ap-summary-score-label mb-1">Meta cualitativa</span>
+                    <div id="det-qualitative-goal-text">-</div>
                 </div>
 
-                <div class="ap-eval-selector-box">
-                    <label for="det-comparison-survey" class="ap-filter-upper-label">COMPARAR CON MEDICIÓN POSTERIOR COMPATIBLE</label>
-                    <div id="det-eval-controls" class="d-flex" style="gap: 0.5rem;">
-                        <select id="det-comparison-survey" class="ap-select-box flex-grow-1">
-                            <option value="">Seleccionar medición compatible...</option>
-                        </select>
-                        <button type="button" id="btn-evaluate-impact" class="ap-btn-primary">
-                            Evaluar meta
-                        </button>
-                    </div>
-                    <p id="det-no-compatible-msg" class="text-muted small mb-0 mt-2 d-none">
-                        Aún no hay una medición compatible disponible para evaluar la meta.
-                    </p>
+                <!-- Bloque Sin Meta -->
+                <div id="det-goal-none-block" class="text-muted small d-none">
+                    Este plan no tiene una meta definida.
                 </div>
             </div>
         </div>
@@ -667,9 +758,12 @@
                     <thead>
                         <tr>
                             <th>Acción</th>
+                            <th>Indicador / Resultado esperado</th>
+                            <th>Apoyo / Recurso requerido</th>
                             <th>Responsable</th>
                             <th>Fecha compromiso</th>
                             <th>Estado</th>
+                            <th>Notas</th>
                         </tr>
                     </thead>
                     <tbody id="det-tasks-tbody"></tbody>

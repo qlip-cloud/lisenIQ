@@ -242,26 +242,146 @@ def _get_company_finalized_surveys(company: Optional[str]) -> List[Dict[str, Any
         return []
 
 
-# Obtiene los contactos filtrados estrictamente por custom_company de la empresa en sesión
+# Obtiene los IDs de Contact vinculados a la empresa activa (custom_company, Dynamic Link, qp_IQ_ContactCompany y User)
+def _get_company_contact_ids(company: Optional[str]) -> Set[str]:
+    if not company:
+        return set()
+
+    contact_ids: Set[str] = set()
+
+    # 1. Vínculo directo en tabContact.custom_company
+    if frappe.db.has_column("Contact", "custom_company"):
+        rows = frappe.db.sql(
+            "SELECT name FROM `tabContact` WHERE custom_company = %s",
+            [company],
+            as_dict=True,
+        )
+        contact_ids.update(r["name"] for r in rows if r.get("name"))
+
+    # 2. Vínculo estándar en tabDynamic Link (Contact -> links -> qp_IQ_Company)
+    dl_rows = frappe.db.sql(
+        """
+        SELECT DISTINCT dl.parent AS name
+        FROM `tabDynamic Link` dl
+        WHERE dl.parenttype = 'Contact'
+          AND dl.link_doctype = 'qp_IQ_Company'
+          AND dl.link_name = %s
+        """,
+        [company],
+        as_dict=True,
+    )
+    contact_ids.update(r["name"] for r in dl_rows if r.get("name"))
+
+    # 3. Vínculo en qp_IQ_ContactCompany (tabla hija de Contact o DocType relacional)
+    if frappe.db.exists("DocType", "qp_IQ_ContactCompany"):
+        meta = frappe.get_meta("qp_IQ_ContactCompany")
+        company_field = next(
+            (f.fieldname for f in meta.fields if f.fieldtype == "Link" and f.options == "qp_IQ_Company"),
+            None,
+        )
+        if company_field:
+            if cint(meta.istable):
+                cc_rows = frappe.db.sql(
+                    f"""
+                    SELECT DISTINCT parent AS name
+                    FROM `tabqp_IQ_ContactCompany`
+                    WHERE parenttype = 'Contact' AND `{company_field}` = %s
+                    """,
+                    [company],
+                    as_dict=True,
+                )
+                contact_ids.update(r["name"] for r in cc_rows if r.get("name"))
+            else:
+                contact_field = next(
+                    (f.fieldname for f in meta.fields if f.fieldtype == "Link" and f.options == "Contact"),
+                    None,
+                )
+                user_field = next(
+                    (f.fieldname for f in meta.fields if f.fieldtype == "Link" and f.options == "User"),
+                    None,
+                )
+                if contact_field:
+                    cc_rows = frappe.db.sql(
+                        f"""
+                        SELECT DISTINCT `{contact_field}` AS name
+                        FROM `tabqp_IQ_ContactCompany`
+                        WHERE `{company_field}` = %s AND IFNULL(`{contact_field}`, '') != ''
+                        """,
+                        [company],
+                        as_dict=True,
+                    )
+                    contact_ids.update(r["name"] for r in cc_rows if r.get("name"))
+                if user_field:
+                    cc_user_rows = frappe.db.sql(
+                        f"""
+                        SELECT DISTINCT c.name AS name
+                        FROM `tabContact` c
+                        INNER JOIN `tabqp_IQ_ContactCompany` cc
+                            ON (cc.`{user_field}` = c.user OR cc.`{user_field}` = c.email_id)
+                        WHERE cc.`{company_field}` = %s
+                          AND (IFNULL(c.user, '') != '' OR IFNULL(c.email_id, '') != '')
+                        """,
+                        [company],
+                        as_dict=True,
+                    )
+                    contact_ids.update(r["name"] for r in cc_user_rows if r.get("name"))
+
+    # 4. Vínculo desde tabUser.custom_company si existe el campo en User
+    if frappe.db.has_column("User", "custom_company"):
+        u_rows = frappe.db.sql(
+            """
+            SELECT DISTINCT c.name AS name
+            FROM `tabContact` c
+            INNER JOIN `tabUser` u ON (u.name = c.user OR u.email = c.email_id)
+            WHERE u.custom_company = %s AND IFNULL(u.enabled, 1) = 1
+            """,
+            [company],
+            as_dict=True,
+        )
+        contact_ids.update(r["name"] for r in u_rows if r.get("name"))
+
+    return contact_ids
+
+
+# Obtiene todos los usuarios/contactos activos pertenecientes a la empresa en sesión
 def _get_company_contacts(company: Optional[str]) -> List[Dict[str, str]]:
     if not company:
         return []
 
-    sql = """
-        SELECT
-            c.name AS id,
-            COALESCE(
-                NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''),
-                NULLIF(TRIM(c.email_id), ''),
-                c.name
-            ) AS label
-        FROM `tabContact` c
-        WHERE c.custom_company = %s
-        ORDER BY label ASC
-    """
     try:
-        rows = frappe.db.sql(sql, [company], as_dict=True)
-        return [{"id": r.get("id"), "label": r.get("label")} for r in rows if r.get("id")]
+        contact_ids = _get_company_contact_ids(company)
+        if not contact_ids:
+            return []
+
+        rows = frappe.db.sql(
+            """
+            SELECT
+                c.name AS id,
+                COALESCE(
+                    NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''),
+                    NULLIF(TRIM(u.full_name), ''),
+                    NULLIF(TRIM(c.email_id), ''),
+                    c.name
+                ) AS label,
+                COALESCE(NULLIF(TRIM(c.email_id), ''), NULLIF(TRIM(c.user), ''), '') AS email
+            FROM `tabContact` c
+            LEFT JOIN `tabUser` u ON u.name = c.user
+            WHERE c.name IN %(contact_ids)s
+              AND (u.name IS NULL OR IFNULL(u.enabled, 1) = 1)
+            ORDER BY label ASC
+            """,
+            {"contact_ids": tuple(contact_ids)},
+            as_dict=True,
+        )
+        return [
+            {
+                "id": r.get("id"),
+                "label": r.get("label"),
+                "email": r.get("email") or "",
+            }
+            for r in rows
+            if r.get("id")
+        ]
     except Exception:
         frappe.log_error(frappe.get_traceback(), "iq-action-plan: _get_company_contacts")
         return []
@@ -468,7 +588,7 @@ def _fetch_dashboard_data(
         FROM `tabqp_IQ_ActionPlan` ap
         LEFT JOIN `tabqp_IQ_Survey` s ON s.name = ap.ap_origin_survey
         LEFT JOIN `tabqp_IQ_TemplateCategory` tc ON tc.name = ap.ap_category
-        LEFT JOIN `tabContact` c ON c.name = ap.ap_responsible AND c.custom_company = ap.ap_company
+        LEFT JOIN `tabContact` c ON c.name = ap.ap_responsible
         WHERE {where_sql}
         ORDER BY ap.modified DESC
         LIMIT %s
@@ -1369,8 +1489,8 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
             _("Completa los campos obligatorios de Información General (Nombre, Categoría, Objetivo y Responsable).")
         )
 
-    resp_company = frappe.db.get_value("Contact", doc.ap_responsible, "custom_company")
-    if resp_company != company:
+    valid_company_contacts = _get_company_contact_ids(company)
+    if doc.ap_responsible not in valid_company_contacts:
         frappe.throw(_("El responsable seleccionado no pertenece a la empresa activa."), frappe.PermissionError)
 
     # Paso 2: Alcance (Tipo de alcance es opcional; si se elige, sigue Tema -> Dimensión -> Pregunta)
@@ -1489,7 +1609,7 @@ def save_action_plan(payload: Any) -> Dict[str, Any]:
                 _("La acción #{0} debe incluir nombre, responsable, fecha compromiso y estado.").format(idx)
             )
 
-        if frappe.db.get_value("Contact", resp, "custom_company") != company:
+        if resp not in valid_company_contacts:
             frappe.throw(_("El responsable de la acción '{0}' no pertenece a la empresa activa.").format(title))
 
         row_payload: Dict[str, Any] = {

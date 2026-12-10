@@ -334,16 +334,18 @@
                         <select id="wiz-priority" class="ap-select-box ap-select-box--form"></select>
                     </div>
                     <div class="ap-field-group">
-                        <label for="wiz-responsible-search" class="ap-field-label">Responsable <span class="ap-req">*</span></label>
-                        <div class="ap-combobox">
-                            <input
-                                id="wiz-responsible-search"
-                                type="text"
-                                class="ap-input-box"
-                                placeholder="Escribe el nombre para filtrar..."
-                                autocomplete="off">
+                        <label for="wiz-responsible-trigger" class="ap-field-label">Responsable <span class="ap-req">*</span></label>
+                        <div class="ap-combobox" id="wiz-responsible-combobox">
+                            <button
+                                type="button"
+                                id="wiz-responsible-trigger"
+                                class="ap-combobox-trigger"
+                                aria-haspopup="listbox"
+                                aria-expanded="false">
+                                <span id="wiz-responsible-label" class="ap-combobox-trigger-text is-placeholder">Asignar responsable</span>
+                                <i class="fa fa-angle-down ap-combobox-chevron" aria-hidden="true"></i>
+                            </button>
                             <input id="wiz-responsible" type="hidden">
-                            <div id="wiz-responsible-dropdown" class="ap-combobox-dropdown d-none"></div>
                         </div>
                     </div>
                 </div>
@@ -528,7 +530,7 @@
                                 <th style="min-width: 180px;">NOMBRE</th>
                                 <th style="min-width: 165px;">INDICADOR / RESULTADO ESPERADO</th>
                                 <th style="min-width: 165px;">APOYO / RECURSO REQUERIDO</th>
-                                <th style="min-width: 175px;">RESPONSABLE</th>
+                                <th style="min-width: 195px;">RESPONSABLE</th>
                                 <th style="min-width: 145px;">FECHA COMPROMISO</th>
                                 <th style="min-width: 130px;">ESTADO</th>
                                 <th style="width: 44px;"></th>
@@ -770,6 +772,20 @@
                 </table>
             </div>
         </div>
+    </div>
+
+    <!-- Popover flotante reutilizable para buscar y asignar responsables -->
+    <div id="ap-resp-popover" class="ap-combobox-popover d-none" role="dialog" aria-label="Buscar responsable">
+        <div class="ap-combobox-search-header">
+            <i class="fa fa-search ap-combobox-search-icon" aria-hidden="true"></i>
+            <input
+                id="ap-resp-popover-search"
+                type="text"
+                class="ap-combobox-search-input"
+                placeholder="Escribe un nombre..."
+                autocomplete="off">
+        </div>
+        <div id="ap-resp-popover-list" class="ap-combobox-list" role="listbox"></div>
     </div>
 </div>
 {% endblock %}

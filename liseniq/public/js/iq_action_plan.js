@@ -8,6 +8,7 @@ const NO_SCORE_MESSAGE =
     "No hay un resultado disponible para este elemento en la medición seleccionada. Puedes elegir otro alcance, usar una meta cualitativa o dejarla sin meta.";
 
 let scopeRequestSeq = 0;
+let activeResponsiblePicker = null;
 
 const state = {
     activeView: "dashboard",
@@ -295,9 +296,11 @@ function formatIncrementWithPct(initialScore, targetScore) {
     };
 }
 
-// Construye las opciones filtradas de responsables para el buscador escribible
-function renderResponsibleDropdown(dropdownEl, queryText, selectedId) {
-    if (!dropdownEl) return;
+// Renderiza las opciones filtradas dentro del popover de responsables
+function renderResponsiblePopoverList(queryText, selectedId) {
+    const listEl = document.getElementById("ap-resp-popover-list");
+    if (!listEl) return;
+
     const responsibles = state.filterOptions.responsibles || [];
     const normQuery = normalizeSearchText(queryText);
 
@@ -305,35 +308,110 @@ function renderResponsibleDropdown(dropdownEl, queryText, selectedId) {
         ? responsibles.filter(
               (r) =>
                   normalizeSearchText(r.label).includes(normQuery) ||
+                  normalizeSearchText(r.email).includes(normQuery) ||
                   normalizeSearchText(r.id).includes(normQuery)
           )
         : responsibles;
 
     if (filtered.length === 0) {
-        dropdownEl.innerHTML = `<div class="ap-combobox-empty">Sin coincidencias</div>`;
-    } else {
-        dropdownEl.innerHTML = filtered
-            .slice(0, 40)
-            .map(
-                (r) => `
-                    <div
-                        class="ap-combobox-option ${r.id === selectedId ? "active" : ""}"
-                        data-resp-id="${escapeHtml(r.id)}"
-                        data-resp-label="${escapeHtml(r.label)}">
-                        ${escapeHtml(r.label)}
-                    </div>
-                `
-            )
-            .join("");
+        listEl.innerHTML = `<div class="ap-combobox-empty">Sin coincidencias</div>`;
+        return;
     }
-    dropdownEl.classList.remove("d-none");
+
+    listEl.innerHTML = filtered
+        .slice(0, 200)
+        .map(
+            (r) => `
+                <div
+                    class="ap-combobox-option ${r.id === selectedId ? "active" : ""}"
+                    role="option"
+                    aria-selected="${r.id === selectedId ? "true" : "false"}"
+                    data-resp-id="${escapeHtml(r.id)}"
+                    data-resp-label="${escapeHtml(r.label)}">
+                    ${escapeHtml(r.label)}
+                </div>
+            `
+        )
+        .join("");
 }
 
-// Cierra todos los listados desplegables de responsables abiertos
-function closeAllResponsibleDropdowns() {
-    document.querySelectorAll(".ap-combobox-dropdown").forEach((el) => {
-        el.classList.add("d-none");
-    });
+// Posiciona el popover flotante debajo (o arriba si no hay espacio) del botón disparador
+function positionResponsiblePopover(triggerEl) {
+    const popoverEl = document.getElementById("ap-resp-popover");
+    if (!popoverEl || !triggerEl) return;
+
+    const rect = triggerEl.getBoundingClientRect();
+    const popWidth = Math.max(rect.width, 250);
+    popoverEl.style.width = `${popWidth}px`;
+
+    const popHeight = popoverEl.offsetHeight || 260;
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+
+    let topPos = rect.bottom + 6;
+    if (spaceBelow < popHeight && spaceAbove > spaceBelow) {
+        topPos = Math.max(12, rect.top - popHeight - 6);
+    }
+
+    let leftPos = rect.left;
+    if (leftPos + popWidth > window.innerWidth - 12) {
+        leftPos = Math.max(12, window.innerWidth - popWidth - 12);
+    }
+
+    popoverEl.style.top = `${topPos}px`;
+    popoverEl.style.left = `${leftPos}px`;
+}
+
+// Cierra el popover flotante de responsables
+function closeResponsiblePopover() {
+    const popoverEl = document.getElementById("ap-resp-popover");
+    if (popoverEl) popoverEl.classList.add("d-none");
+
+    if (activeResponsiblePicker && activeResponsiblePicker.triggerEl) {
+        activeResponsiblePicker.triggerEl.classList.remove("is-open");
+        activeResponsiblePicker.triggerEl.setAttribute("aria-expanded", "false");
+    }
+    activeResponsiblePicker = null;
+}
+
+// Abre (o alterna) el popover flotante de responsables anclado a un disparador
+function openResponsiblePopover(triggerEl, selectedId, onSelect) {
+    const popoverEl = document.getElementById("ap-resp-popover");
+    const searchEl = document.getElementById("ap-resp-popover-search");
+    if (!popoverEl || !searchEl || !triggerEl) return;
+
+    if (activeResponsiblePicker && activeResponsiblePicker.triggerEl === triggerEl) {
+        closeResponsiblePopover();
+        return;
+    }
+
+    closeResponsiblePopover();
+
+    activeResponsiblePicker = { triggerEl, selectedId, onSelect };
+    triggerEl.classList.add("is-open");
+    triggerEl.setAttribute("aria-expanded", "true");
+
+    searchEl.value = "";
+    renderResponsiblePopoverList("", selectedId);
+    popoverEl.classList.remove("d-none");
+    positionResponsiblePopover(triggerEl);
+    searchEl.focus();
+}
+
+// Actualiza el texto mostrado en el botón disparador del responsable del Plan (Paso 1)
+function updatePlanResponsibleTriggerUI(respId) {
+    const labelEl = document.getElementById("wiz-responsible-label");
+    const hiddenEl = document.getElementById("wiz-responsible");
+    if (hiddenEl) hiddenEl.value = respId || "";
+    if (!labelEl) return;
+
+    if (respId) {
+        labelEl.textContent = findLabelById(state.filterOptions.responsibles, respId);
+        labelEl.classList.remove("is-placeholder");
+    } else {
+        labelEl.textContent = "Asignar responsable";
+        labelEl.classList.add("is-placeholder");
+    }
 }
 
 // Inicializa las listas desplegables de filtros, asistente y detalle desde los catálogos del backend
@@ -586,6 +664,7 @@ function resetAllFilters() {
 
 // Alterna entre las vistas 'dashboard', 'wizard' y 'detail'
 function switchView(viewName) {
+    closeResponsiblePopover();
     state.activeView = viewName;
     const views = {
         dashboard: document.getElementById("view-dashboard"),
@@ -608,7 +687,6 @@ function getTodayIso() {
 function openWizardForCreate() {
     const opts = state.filterOptions;
     const defaultCategory = getOptionId(opts.categories[0]);
-    const defaultResp = opts.responsibles[0]?.id || "";
     const defaultSurvey = opts.surveys[0]?.id || "";
     const today = getTodayIso();
 
@@ -626,7 +704,7 @@ function openWizardForCreate() {
                 (opts.priorities || []).find((pr) => getOptionId(pr) === "Media") ||
                     (opts.priorities || [])[0]
             ) || "Media",
-        ap_responsible: defaultResp,
+        ap_responsible: "",
         ap_start_date: today,
         ap_target_date: today,
         ap_origin_survey: defaultSurvey,
@@ -651,7 +729,7 @@ function openWizardForCreate() {
                 apt_title: "",
                 apt_expected_result: "",
                 apt_required_support: "",
-                apt_responsible: defaultResp,
+                apt_responsible: "",
                 apt_due_date: today,
                 apt_status: getOptionId(opts.task_statuses[0]) || "Pendiente",
             },
@@ -768,11 +846,7 @@ function syncWizardInputsFromState() {
     setVal("wiz-objective", w.ap_objective);
     setVal("wiz-description", w.ap_description);
     setVal("wiz-priority", w.ap_priority);
-    setVal("wiz-responsible", w.ap_responsible);
-    setVal(
-        "wiz-responsible-search",
-        w.ap_responsible ? findLabelById(state.filterOptions.responsibles, w.ap_responsible) : ""
-    );
+    updatePlanResponsibleTriggerUI(w.ap_responsible);
     setVal("wiz-start-date", w.ap_start_date);
     setVal("wiz-target-date", w.ap_target_date);
     setVal("wiz-survey", w.ap_origin_survey);
@@ -1125,7 +1199,7 @@ function renderWizardGoalPreview() {
     if (maxLbl) maxLbl.textContent = scaleMax;
 }
 
-// Renderiza la tabla editable de acciones del Paso 4 con buscador de responsable, indicador y apoyo
+// Renderiza la tabla editable de acciones del Paso 4 con selector desplegable de responsable
 function renderWizardTasksTable() {
     const tbody = document.getElementById("wiz-tasks-tbody");
     if (!tbody) return;
@@ -1135,9 +1209,10 @@ function renderWizardTasksTable() {
 
     tbody.innerHTML = state.wizard.tasks
         .map((task, idx) => {
-            const respLabel = task.apt_responsible
+            const hasResp = Boolean(task.apt_responsible);
+            const respLabel = hasResp
                 ? findLabelById(responsibles, task.apt_responsible)
-                : "";
+                : "Asignar responsable";
 
             const statusOptions = statuses
                 .map(
@@ -1175,15 +1250,16 @@ function renderWizardTasksTable() {
                             value="${escapeHtml(task.apt_required_support || "")}">
                     </td>
                     <td>
-                        <div class="ap-combobox ap-task-resp-combobox" data-idx="${idx}">
-                            <input
-                                type="text"
-                                class="ap-input-box ap-task-resp-search"
+                        <div class="ap-combobox" data-idx="${idx}">
+                            <button
+                                type="button"
+                                class="ap-combobox-trigger ap-task-resp-trigger"
                                 data-idx="${idx}"
-                                placeholder="Buscar responsable..."
-                                autocomplete="off"
-                                value="${escapeHtml(respLabel)}">
-                            <div class="ap-combobox-dropdown ap-task-resp-dropdown d-none" data-idx="${idx}"></div>
+                                aria-haspopup="listbox"
+                                aria-expanded="false">
+                                <span class="ap-combobox-trigger-text ${hasResp ? "" : "is-placeholder"}">${escapeHtml(respLabel)}</span>
+                                <i class="fa fa-angle-down ap-combobox-chevron" aria-hidden="true"></i>
+                            </button>
                         </div>
                     </td>
                     <td>
@@ -1517,6 +1593,7 @@ function validateWizardStep(step) {
 
 // Activa un paso del Wizard actualizando los nodos del stepper y botones inferiores
 function setWizardStep(stepNumber) {
+    closeResponsiblePopover();
     state.wizard.step = stepNumber;
 
     document.querySelectorAll(".ap-step-node").forEach((node) => {
@@ -1963,39 +2040,66 @@ function bindEvents() {
 
     document.getElementById("btn-wizard-submit")?.addEventListener("click", submitWizardPlan);
 
-    // Buscador escribible de Responsable del Plan (Paso 1)
-    const planRespSearch = document.getElementById("wiz-responsible-search");
-    const planRespHidden = document.getElementById("wiz-responsible");
-    const planRespDropdown = document.getElementById("wiz-responsible-dropdown");
-
-    if (planRespSearch && planRespHidden && planRespDropdown) {
-        planRespSearch.addEventListener("focus", () => {
-            renderResponsibleDropdown(planRespDropdown, planRespSearch.value, planRespHidden.value);
-        });
-        planRespSearch.addEventListener("input", (e) => {
-            planRespHidden.value = "";
-            state.wizard.ap_responsible = "";
-            renderResponsibleDropdown(planRespDropdown, e.target.value, "");
-        });
-        planRespDropdown.addEventListener("mousedown", (e) => {
-            const opt = e.target.closest(".ap-combobox-option");
-            if (!opt) return;
-            e.preventDefault();
-            const id = opt.dataset.respId || "";
-            const label = opt.dataset.respLabel || "";
-            planRespHidden.value = id;
-            planRespSearch.value = label;
-            state.wizard.ap_responsible = id;
-            planRespDropdown.classList.add("d-none");
+    // Popover flotante de búsqueda de responsables (Paso 1 y Paso 4)
+    const planRespTrigger = document.getElementById("wiz-responsible-trigger");
+    if (planRespTrigger) {
+        planRespTrigger.addEventListener("click", () => {
+            openResponsiblePopover(planRespTrigger, state.wizard.ap_responsible, (id) => {
+                state.wizard.ap_responsible = id;
+                updatePlanResponsibleTriggerUI(id);
+            });
         });
     }
 
-    // Cerrar desplegables de responsables al hacer clic fuera
+    const popoverSearchInput = document.getElementById("ap-resp-popover-search");
+    if (popoverSearchInput) {
+        popoverSearchInput.addEventListener("input", (e) => {
+            const selectedId = activeResponsiblePicker ? activeResponsiblePicker.selectedId : "";
+            renderResponsiblePopoverList(e.target.value, selectedId);
+        });
+    }
+
+    const popoverListEl = document.getElementById("ap-resp-popover-list");
+    if (popoverListEl) {
+        popoverListEl.addEventListener("mousedown", (e) => {
+            const opt = e.target.closest(".ap-combobox-option");
+            if (!opt || !activeResponsiblePicker) return;
+            e.preventDefault();
+            const id = opt.dataset.respId || "";
+            const label = opt.dataset.respLabel || "";
+            const onSelect = activeResponsiblePicker.onSelect;
+            closeResponsiblePopover();
+            if (typeof onSelect === "function") onSelect(id, label);
+        });
+    }
+
+    // Cerrar popover al hacer clic fuera, presionar Escape o cambiar tamaño de ventana
     document.addEventListener("click", (e) => {
-        if (!e.target.closest(".ap-combobox")) {
-            closeAllResponsibleDropdowns();
+        if (!activeResponsiblePicker) return;
+        if (!e.target.closest("#ap-resp-popover") && !e.target.closest(".ap-combobox-trigger")) {
+            closeResponsiblePopover();
         }
     });
+
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && activeResponsiblePicker) {
+            closeResponsiblePopover();
+        }
+    });
+
+    window.addEventListener("resize", () => {
+        if (activeResponsiblePicker) closeResponsiblePopover();
+    });
+
+    window.addEventListener(
+        "scroll",
+        (e) => {
+            if (activeResponsiblePicker && e.target !== popoverListEl) {
+                positionResponsiblePopover(activeResponsiblePicker.triggerEl);
+            }
+        },
+        true
+    );
 
     // Al cambiar la medición se reinician Tema, Dimensión y Pregunta y se cargan los de esa medición
     document.getElementById("wiz-survey")?.addEventListener("change", (e) => {
@@ -2129,17 +2233,6 @@ function bindEvents() {
 
     const wizTasksTbody = document.getElementById("wiz-tasks-tbody");
     if (wizTasksTbody) {
-        wizTasksTbody.addEventListener("focusin", (e) => {
-            if (!e.target.classList.contains("ap-task-resp-search")) return;
-            const idx = Number(e.target.dataset.idx);
-            const combobox = e.target.closest(".ap-task-resp-combobox");
-            const dropdown = combobox?.querySelector(".ap-task-resp-dropdown");
-            closeAllResponsibleDropdowns();
-            if (dropdown && state.wizard.tasks[idx]) {
-                renderResponsibleDropdown(dropdown, e.target.value, state.wizard.tasks[idx].apt_responsible);
-            }
-        });
-
         wizTasksTbody.addEventListener("input", (e) => {
             const idx = Number(e.target.dataset.idx);
             if (Number.isNaN(idx) || !state.wizard.tasks[idx]) return;
@@ -2151,30 +2244,7 @@ function bindEvents() {
                 state.wizard.tasks[idx].apt_required_support = e.target.value;
             } else if (e.target.classList.contains("ap-task-input-date")) {
                 state.wizard.tasks[idx].apt_due_date = e.target.value;
-            } else if (e.target.classList.contains("ap-task-resp-search")) {
-                state.wizard.tasks[idx].apt_responsible = "";
-                const combobox = e.target.closest(".ap-task-resp-combobox");
-                const dropdown = combobox?.querySelector(".ap-task-resp-dropdown");
-                if (dropdown) {
-                    renderResponsibleDropdown(dropdown, e.target.value, "");
-                }
             }
-        });
-
-        wizTasksTbody.addEventListener("mousedown", (e) => {
-            const opt = e.target.closest(".ap-combobox-option");
-            if (!opt) return;
-            const dropdown = opt.closest(".ap-task-resp-dropdown");
-            if (!dropdown) return;
-            e.preventDefault();
-            const idx = Number(dropdown.dataset.idx);
-            if (Number.isNaN(idx) || !state.wizard.tasks[idx]) return;
-            const id = opt.dataset.respId || "";
-            const label = opt.dataset.respLabel || "";
-            state.wizard.tasks[idx].apt_responsible = id;
-            const input = dropdown.closest(".ap-task-resp-combobox")?.querySelector(".ap-task-resp-search");
-            if (input) input.value = label;
-            dropdown.classList.add("d-none");
         });
 
         wizTasksTbody.addEventListener("change", (e) => {
@@ -2186,6 +2256,21 @@ function bindEvents() {
         });
 
         wizTasksTbody.addEventListener("click", (e) => {
+            const respTrigger = e.target.closest(".ap-task-resp-trigger");
+            if (respTrigger) {
+                const idx = Number(respTrigger.dataset.idx);
+                if (Number.isNaN(idx) || !state.wizard.tasks[idx]) return;
+                openResponsiblePopover(respTrigger, state.wizard.tasks[idx].apt_responsible, (id, label) => {
+                    state.wizard.tasks[idx].apt_responsible = id;
+                    const textEl = respTrigger.querySelector(".ap-combobox-trigger-text");
+                    if (textEl) {
+                        textEl.textContent = label || "Asignar responsable";
+                        textEl.classList.toggle("is-placeholder", !id);
+                    }
+                });
+                return;
+            }
+
             const btn = e.target.closest("[data-remove-idx]");
             if (!btn) return;
             const idx = Number(btn.dataset.removeIdx);
@@ -2194,6 +2279,7 @@ function bindEvents() {
                 const confirmed = window.confirm("¿Deseas eliminar esta acción del plan?");
                 if (!confirmed) return;
             }
+            closeResponsiblePopover();
             state.wizard.tasks.splice(idx, 1);
             renderWizardTasksTable();
         });

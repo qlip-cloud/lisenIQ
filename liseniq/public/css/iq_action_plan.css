@@ -434,44 +434,138 @@
     outline: none !important;
 }
 
-/* Buscador desplegable de responsables (autocomplete) */
+/* Selector desplegable con buscador interno para responsables */
 .ap-combobox {
     position: relative;
     width: 100%;
 }
 
-.ap-combobox-dropdown {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 0;
-    right: 0;
-    z-index: 1050;
-    max-height: 220px;
-    overflow-y: auto;
-    background-color: #ffffff;
+.ap-combobox-trigger {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    background-clip: padding-box;
+    width: 100%;
+    height: 40px;
     border: 1px solid #e5e7eb;
     border-radius: 8px;
-    box-shadow: 0 10px 25px rgba(17, 24, 39, 0.1);
+    background-color: #ffffff;
+    color: #111827;
+    font-size: 0.82rem;
+    font-weight: 400;
+    padding: 0 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    text-align: left;
+    cursor: pointer;
+    outline: none !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ap-combobox-trigger:hover {
+    border-color: #c4b5fd;
+}
+
+.ap-combobox-trigger.is-open,
+.ap-combobox-trigger:focus-visible {
+    border-color: #7B24FF;
+    box-shadow: 0 0 0 2px rgba(123, 36, 255, 0.14);
+}
+
+.ap-combobox-trigger-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+}
+
+.ap-combobox-trigger-text.is-placeholder {
+    color: #6b7280;
+}
+
+.ap-combobox-chevron {
+    color: #9ca3af;
+    font-size: 0.95rem;
+    flex-shrink: 0;
+    transition: transform 0.15s ease;
+}
+
+.ap-combobox-trigger.is-open .ap-combobox-chevron {
+    transform: rotate(180deg);
+    color: #7B24FF;
+}
+
+.ap-combobox-popover {
+    position: fixed;
+    z-index: 2000;
+    min-width: 240px;
+    background-color: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(17, 24, 39, 0.12);
+    overflow: hidden;
+}
+
+.ap-combobox-search-header {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.65rem 0.85rem;
+    border-bottom: 1px solid #e5e7eb;
+    background-color: #ffffff;
+}
+
+.ap-combobox-search-icon {
+    color: #9ca3af;
+    font-size: 0.85rem;
+    flex-shrink: 0;
+}
+
+.ap-combobox-search-input {
+    border: none;
+    outline: none !important;
+    box-shadow: none !important;
+    width: 100%;
+    font-size: 0.84rem;
+    color: #111827;
+    background: transparent;
+    padding: 0;
+}
+
+.ap-combobox-search-input::placeholder {
+    color: #6b7280;
+}
+
+.ap-combobox-list {
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 0.35rem;
 }
 
 .ap-combobox-option {
     padding: 0.5rem 0.75rem;
-    font-size: 0.82rem;
-    color: #1f2937;
+    font-size: 0.84rem;
+    font-weight: 400;
+    color: #111827;
+    border-radius: 7px;
     cursor: pointer;
-    transition: background-color 0.12s ease;
+    transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .ap-combobox-option:hover,
 .ap-combobox-option.active {
     background-color: #f3e8ff;
     color: #7B24FF;
+    font-weight: 500;
 }
 
 .ap-combobox-empty {
-    padding: 0.55rem 0.75rem;
-    font-size: 0.78rem;
+    padding: 0.65rem 0.75rem;
+    font-size: 0.8rem;
     color: #9ca3af;
+    text-align: center;
 }
 
 /* Tabla de planes de acción */

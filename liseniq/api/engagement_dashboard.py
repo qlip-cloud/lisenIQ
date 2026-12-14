@@ -198,7 +198,11 @@ def get_available_surveys(exclude=None):
         order_by="creation desc",
         limit_page_length=200,
     )
-    return [{"name": r.name, "title": r.su_name} for r in rows if r.su_name]
+    # "date" se usa para ordenar las mediciones en la pestaña Línea de tiempo.
+    return [
+        {"name": r.name, "title": r.su_name, "date": str(r.creation) if r.creation else None}
+        for r in rows if r.su_name
+    ]
 
 
 @frappe.whitelist(methods=["GET"])
@@ -212,12 +216,17 @@ def get_dashboard_data(survey):
         args: { survey: "<nombre_de_la_medicion>" }
     })
     """
+    survey_id = survey  # qp_IQ_Survey.name (antes de resolver a su_name)
     survey = frappe.get_value("qp_IQ_Survey", {"name": survey}, "su_name")
     if not survey:
         frappe.throw("Falta el parámetro 'survey'")
 
     if not frappe.db.exists("Survey", survey):
         frappe.throw(f"Encuesta no encontrada: {survey}")
+
+    # Fecha de la medición (para ordenarla en la pestaña Línea de tiempo)
+    survey_date = frappe.db.get_value("qp_IQ_Survey", survey_id, "creation")
+    survey_date = str(survey_date) if survey_date else None
 
     # Verifica que el usuario actual tenga permisos para acceder a la medición
 
@@ -248,7 +257,7 @@ def get_dashboard_data(survey):
             "universe": universe,
             "wordclouds": {},
             "demographic_fields": [],
-            "meta": {"n_respondentes": 0, "n_universo": len(universe) or None, "survey": survey, "enps_question_matched": False},
+            "meta": {"n_respondentes": 0, "n_universo": len(universe) or None, "survey": survey, "survey_date": survey_date, "enps_question_matched": False},
         }
 
     col_labels = {c["fieldname"]: c["label"] for c in (report.get("columns") or [])}
@@ -408,6 +417,7 @@ def get_dashboard_data(survey):
             "n_respondentes": len(respondents),
             "n_universo": len(universe) or None,
             "survey": survey,
+            "survey_date": survey_date,
             "enps_question_matched": enps_code is not None,
             # Diagnóstico: promedio (escala 1-5) de la pregunta de eNPS ya
             # convertida por rangos. Úsalo para validar contra el 4.55 esperado.

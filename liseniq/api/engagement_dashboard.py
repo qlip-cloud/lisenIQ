@@ -194,13 +194,13 @@ def get_available_surveys(exclude=None):
     rows = frappe.get_all(
         "qp_IQ_Survey",
         filters=filters,
-        fields=["name", "su_name", "creation"],
-        order_by="creation desc",
+        fields=["name", "su_name", "su_start_date"],
+        order_by="su_start_date desc",
         limit_page_length=200,
     )
     # "date" se usa para ordenar las mediciones en la pestaña Línea de tiempo.
     return [
-        {"name": r.name, "title": r.su_name, "date": str(r.creation) if r.creation else None}
+        {"name": r.name, "title": r.su_name, "date": str(r.su_start_date) if r.su_start_date else None}
         for r in rows if r.su_name
     ]
 
@@ -225,7 +225,7 @@ def get_dashboard_data(survey):
         frappe.throw(f"Encuesta no encontrada: {survey}")
 
     # Fecha de la medición (para ordenarla en la pestaña Línea de tiempo)
-    survey_date = frappe.db.get_value("qp_IQ_Survey", survey_id, "creation")
+    survey_date = frappe.db.get_value("qp_IQ_Survey", survey_id, "su_start_date")
     survey_date = str(survey_date) if survey_date else None
 
     # Verifica que el usuario actual tenga permisos para acceder a la medición

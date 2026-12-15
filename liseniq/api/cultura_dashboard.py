@@ -477,7 +477,7 @@ def get_dashboard_data(survey):
             "n_universo": len(universe) or None,
             "survey": survey,
             "min_n": MIN_N,
-            "creation": frappe.db.get_value("qp_IQ_Survey", {"su_name": survey}, "creation"),
+            "creation": frappe.db.get_value("qp_IQ_Survey", {"su_name": survey}, "su_start_date"),
             # Diagnóstico: valores distintos vistos en la columna 'variable'
             # de este reporte. Útil para confirmar el tag exacto de las
             # preguntas abiertas si "Preguntas Abiertas" sale vacío — ábrelo

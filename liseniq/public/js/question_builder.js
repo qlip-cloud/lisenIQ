@@ -79,6 +79,25 @@ export class QuestionBuilder {
             if (textLabel) textLabel.textContent = "Texto de la Pregunta / Enunciado Principal";
             if (questionForm.text) questionForm.text.placeholder = "";
         }
+        this._updateDontKnowVisibility();
+    }
+
+    _updateDontKnowVisibility() {
+        const qf = this.ui.questionForm;
+        if (!qf || !qf.dontKnowContainer) return;
+
+        const selectedOption = qf.type && qf.type.selectedIndex >= 0 ? qf.type.options[qf.type.selectedIndex] : null;
+        const questionTypeName = selectedOption ? selectedOption.text.trim() : '';
+        const isAllowed = this.isLeadershipMode && (questionTypeName === LIKERT_TYPE_NAME || questionTypeName === LIKERT_VISUAL_TYPE_NAME);
+
+        qf.dontKnowContainer.classList.toggle('d-none', !isAllowed);
+        if (!isAllowed) {
+            if (qf.dontKnow) qf.dontKnow.checked = false;
+            if (qf.dontKnowScope) qf.dontKnowScope.value = 'Pares';
+            if (qf.dontKnowScopeContainer) qf.dontKnowScopeContainer.classList.add('d-none');
+        } else if (qf.dontKnowScopeContainer) {
+            qf.dontKnowScopeContainer.classList.toggle('d-none', !(qf.dontKnow && qf.dontKnow.checked));
+        }
     }
 
     // Permite que el contenedor externo active modo edición como solo lectura
@@ -147,6 +166,10 @@ export class QuestionBuilder {
                 culture: document.getElementById('new_question_culture'),
                 cultureResults: document.querySelector('#new_question_culture + .autocomplete-results'),
                 mandatory: document.getElementById('new_question_mandatory'),
+                dontKnowContainer: document.getElementById('dont-know-options-container'),
+                dontKnow: document.getElementById('new_question_dont_know'),
+                dontKnowScopeContainer: document.getElementById('dont-know-scope-container'),
+                dontKnowScope: document.getElementById('new_question_dont_know_scope'),
                 optionsSection: document.getElementById('options-based-section'),
                 optionsContainer: document.getElementById('options-container'),
                 visualOptionsSection: document.getElementById('visual-options-section'),
@@ -235,6 +258,7 @@ export class QuestionBuilder {
         questionForm.textOthers?.addEventListener('input', () => this._clearValidationError(questionForm.textOthers));
 
         questionForm.type?.addEventListener('change', () => this.handleQuestionTypeChange());
+        questionForm.dontKnow?.addEventListener('change', () => this._updateDontKnowVisibility());
         buttons.addOption?.addEventListener('click', () => {
             if (this.isReadOnly) return;
             this.addOptionRow();
@@ -408,6 +432,7 @@ export class QuestionBuilder {
                         <span>Dimensión: ${frappe.utils.escape_html(question.demographic || 'General')}</span>
                         ${topicText ? `<span style="margin-top:2px;">Tema: ${frappe.utils.escape_html(topicText)}</span>` : ''}
                         ${question.qn_optional ? `<span style="margin-top:2px; color: #dc3545;">Opcional</span>` : `<span style="margin-top:2px; color: #28a745;">Obligatoria</span>`}
+                        ${question.qp_dont_know ? `<span style="margin-top:2px; color: #6c757d;">No sabe / No responde: ${frappe.utils.escape_html(question.qp_dont_know_scope || 'Pares')}</span>` : ''}
                     </div>
                 </div>
             </div>
@@ -648,7 +673,9 @@ export class QuestionBuilder {
                         qn_optional: questionToAdd.qn_optional || 0,
                         options: options,
                         qp_others: questionToAdd.qp_others || 0,
-                        qp_none_above: questionToAdd.qp_none_above || 0
+                        qp_none_above: questionToAdd.qp_none_above || 0,
+                        qp_dont_know: questionToAdd.qp_dont_know || 0,
+                        qp_dont_know_scope: questionToAdd.qp_dont_know_scope || 'Pares'
                     });
                 }
             }
@@ -680,6 +707,10 @@ export class QuestionBuilder {
         if (qf.npsMin) qf.npsMin.value = '';
         if (qf.npsMax) qf.npsMax.value = '';
         if (qf.mandatory) qf.mandatory.checked = true;
+        if (qf.dontKnow) qf.dontKnow.checked = false;
+        if (qf.dontKnowScope) qf.dontKnowScope.value = 'Pares';
+        if (qf.dontKnowContainer) qf.dontKnowContainer.classList.add('d-none');
+        if (qf.dontKnowScopeContainer) qf.dontKnowScopeContainer.classList.add('d-none');
 
         if (qf.optionsSection) qf.optionsSection.classList.add('d-none');
         if (qf.visualOptionsSection) {
@@ -831,7 +862,9 @@ export class QuestionBuilder {
             qp_topic: null,
             qp_topic_title: cultureVal,
             category_name: this.isLeadershipMode ? 'Liderazgo' : 'Manual',
-            qn_optional: qf.mandatory && !qf.mandatory.checked ? 1 : 0
+            qn_optional: qf.mandatory && !qf.mandatory.checked ? 1 : 0,
+            qp_dont_know: (this.isLeadershipMode && (questionTypeName === LIKERT_TYPE_NAME || questionTypeName === LIKERT_VISUAL_TYPE_NAME) && qf.dontKnow?.checked) ? 1 : 0,
+            qp_dont_know_scope: (this.isLeadershipMode && (questionTypeName === LIKERT_TYPE_NAME || questionTypeName === LIKERT_VISUAL_TYPE_NAME) && qf.dontKnow?.checked) ? (qf.dontKnowScope?.value || 'Pares') : 'Pares'
         };
 
         if (questionTypeName === LIKERT_TYPE_NAME) {
@@ -904,6 +937,8 @@ export class QuestionBuilder {
                                 qp_others: existingQ.qp_others,
                                 qp_none_above: existingQ.qp_none_above,
                                 qn_optional: existingQ.qn_optional,
+                                qp_dont_know: existingQ.qp_dont_know,
+                                qp_dont_know_scope: existingQ.qp_dont_know_scope,
                                 qn_response_options: optionsForBackend
                             })
                         },
@@ -950,6 +985,9 @@ export class QuestionBuilder {
         if (qf.npsMin) qf.npsMin.value = q.nps_min || q.npsMin || '';
         if (qf.npsMax) qf.npsMax.value = q.nps_max || q.npsMax || '';
         if (qf.mandatory) qf.mandatory.checked = !q.qn_optional;
+        if (qf.dontKnow) qf.dontKnow.checked = !!q.qp_dont_know;
+        if (qf.dontKnowScope) qf.dontKnowScope.value = q.qp_dont_know_scope || 'Pares';
+        this._updateDontKnowVisibility();
 
         const selectedOption = qf.type.options[qf.type.selectedIndex];
         const questionTypeName = selectedOption ? selectedOption.text.trim() : '';
@@ -1057,6 +1095,7 @@ export class QuestionBuilder {
         if (qf.visualOptionsSection) qf.visualOptionsSection.classList.toggle('d-none', questionTypeName !== LIKERT_VISUAL_TYPE_NAME);
         if (qf.bipolarSection) qf.bipolarSection.classList.toggle('d-none', !BIPOLAR_SCALE_TYPES.includes(questionTypeName));
         if (qf.npsSection) qf.npsSection.classList.toggle('d-none', !NPS_SCALE_TYPES.includes(questionTypeName));
+        this._updateDontKnowVisibility();
     }
 
     // Opciones de texto estándar

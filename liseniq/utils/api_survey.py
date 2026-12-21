@@ -135,29 +135,77 @@ def get_public_survey(survey_name, token=None, dni=None):
                     recipient = recipients[0]
         
         should_use_others_statement = False
+        eval_role = ""
         if is_beta:
-            should_use_others_statement = (beta_role != "Autoevaluación")
+            eval_role = (beta_role or "").strip()
+            should_use_others_statement = (eval_role != "Autoevaluación")
         elif recipient:
-            is_auto = (recipient.sr_evaluation_role == "Autoevaluación" and recipient.sr_evaluating_to == recipient.sr_contact)
+            eval_role = (recipient.sr_evaluation_role or "").strip()
+            is_auto = (eval_role == "Autoevaluación" and recipient.sr_evaluating_to == recipient.sr_contact)
             should_use_others_statement = not is_auto
 
         if should_use_others_statement:
             if True:
                 parsed_json = json.loads(survey_data.survey_json)
                 survey_questions = frappe.get_all("qp_IQ_SurveyQuestion", filters={"parent": survey_doc.name}, fields=["sq_question"])
-                
+
+                # Resolver roles válidos del catálogo measurement_roles (Colaborador, Par, Jefe)
+                roles_catalog = frappe.db.get_value("qp_IQ_Catalog", {"ca_mnemonico": "measurement_roles"}, "name")
+                valid_catalog_roles = set()
+                if roles_catalog:
+                    valid_catalog_roles = {
+                        (r.co_label or "").strip().lower()
+                        for r in frappe.get_all(
+                            "qp_IQ_CatalogOptions",
+                            filters={"co_catalog": roles_catalog, "co_is_active": 1},
+                            fields=["co_label"]
+                        )
+                        if r.co_label
+                    }
+                eval_role_norm = eval_role.lower()
+                is_peer_role = (eval_role_norm == "par")
+                is_non_auto_collaborator = (eval_role_norm != "autoevaluación") and (
+                    not valid_catalog_roles or eval_role_norm in valid_catalog_roles
+                )
+
                 q_dict = {}
+                dont_know_questions = set()
                 for sq in survey_questions:
-                    other_stmt = frappe.db.get_value("qp_IQ_Question", sq.sq_question, "qn_statement_others")
-                    if other_stmt:
-                        q_dict[sq.sq_question] = other_stmt
-                        
+                    q_info = frappe.db.get_value(
+                        "qp_IQ_Question",
+                        sq.sq_question,
+                        ["qn_statement_others", "qn_type", "qp_dont_know", "qp_dont_know_scope"],
+                        as_dict=True
+                    )
+                    if not q_info:
+                        continue
+                    if q_info.get("qn_statement_others"):
+                        q_dict[sq.sq_question] = q_info.qn_statement_others
+
+                    # Habilitar "No sabe / No responde" solo en Liderazgo (Likert / Likert Visual) según alcance y excluyendo Autoevaluación
+                    if q_info.get("qp_dont_know") and q_info.get("qn_type"):
+                        q_mnemonic = frappe.db.get_value("qp_IQ_QuestionType", q_info.qn_type, "qnt_mnemonico")
+                        if q_mnemonic in ("scale_likert", "scale_emoji"):
+                            dk_scope = (q_info.get("qp_dont_know_scope") or "Pares").strip()
+                            if (dk_scope == "Pares" and is_peer_role) or (
+                                dk_scope == "Todos los colaboradores" and is_non_auto_collaborator
+                            ):
+                                dont_know_questions.add(sq.sq_question)
+
                 for page in parsed_json.get("pages", []):
                     for el in page.get("elements", []):
                         q_name = el.get("name")
                         if q_name in q_dict:
                             el["title"] = q_dict[q_name]
-                
+                        if q_name in dont_know_questions and isinstance(el.get("choices"), list):
+                            has_dk = any(str(c.get("value")) == "0" for c in el["choices"] if isinstance(c, dict))
+                            if not has_dk:
+                                el["choices"].append({
+                                    "text": "No sabe / No responde",
+                                    "value": 0,
+                                    "imageLink": "/files/aiq - ni de acuerdo ni desacuerdo.png"
+                                })
+
                 survey_data["survey_json"] = json.dumps(parsed_json)
                 
     return survey_data

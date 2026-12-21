@@ -281,10 +281,16 @@ def process_survey_response(doc, method):
             resp = json.loads(doc.response_json or "{}")
             survey_doc = frappe.get_doc("qp_IQ_Survey", recipient.sr_survey)
             likert_map = {}
+            dont_know_questions = set()
             for sq in survey_doc.su_questions:
                 q_doc = frappe.get_doc("qp_IQ_Question", sq.sq_question)
-                if q_doc.qn_type and frappe.db.get_value("qp_IQ_QuestionType", q_doc.qn_type, "qnt_type_name") == "Likert":
+                if not q_doc.qn_type:
+                    continue
+                qt_info = frappe.db.get_value("qp_IQ_QuestionType", q_doc.qn_type, ["qnt_type_name", "qnt_mnemonico"], as_dict=True)
+                if qt_info and qt_info.qnt_type_name == "Likert":
                     likert_map[q_doc.name] = {opt.qo_option_text: opt.qo_option_value for opt in q_doc.qn_response_options}
+                if survey_doc.get("su_is_leadership") and q_doc.get("qp_dont_know") and qt_info and qt_info.qnt_mnemonico in ("scale_likert", "scale_emoji"):
+                    dont_know_questions.add(q_doc.name)
 
             for q_name, options_map in likert_map.items():
                 if q_name in resp:
@@ -293,6 +299,16 @@ def process_survey_response(doc, method):
                         resp[q_name] = options_map[answer]
                     elif isinstance(answer, dict) and "text" in answer and answer["text"] in options_map:
                         resp[q_name] = options_map[answer["text"]]
+
+            # Asegurar score = 0 cuando se responde "No sabe / No responde" en Liderazgo
+            for q_name in dont_know_questions:
+                if q_name in resp:
+                    answer = resp[q_name]
+                    if answer in (0, "0", "No sabe / No responde"):
+                        resp[q_name] = 0
+                    elif isinstance(answer, dict) and (answer.get("value") in (0, "0") or answer.get("text") == "No sabe / No responde"):
+                        resp[q_name] = 0
+
             doc.response_json = json.dumps(resp)
         except Exception:
             pass

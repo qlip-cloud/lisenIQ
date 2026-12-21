@@ -206,6 +206,16 @@ def update_template_question(question_name, question_data):
         doc.qn_nps_max = data.get("qn_nps_max")
     if "qn_optional" in data:
         doc.qn_optional = data.get("qn_optional")
+    if "qp_dont_know" in data or "qp_dont_know_scope" in data:
+        cat_label = frappe.db.get_value("qp_IQ_TemplateCategory", doc.qn_category, "qnc_category") if doc.qn_category else None
+        q_mnemonic = frappe.db.get_value("qp_IQ_QuestionType", doc.qn_type, "qnt_mnemonico") if doc.qn_type else None
+        if cat_label == "Liderazgo" and q_mnemonic in ("scale_likert", "scale_emoji") and data.get("qp_dont_know"):
+            doc.qp_dont_know = 1
+            scope_val = data.get("qp_dont_know_scope")
+            doc.qp_dont_know_scope = scope_val if scope_val in ("Pares", "Todos los colaboradores") else "Pares"
+        else:
+            doc.qp_dont_know = 0
+            doc.qp_dont_know_scope = "Pares"
 
     # Actualizar opciones de respuesta si vienen
     if "qn_response_options" in data:

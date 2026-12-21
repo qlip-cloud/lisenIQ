@@ -169,7 +169,9 @@ def get_context(context):
                     "nps_max": q_doc.qn_nps_max,
                     "qp_others": q_doc.get("qp_others", 0),
                     "qp_none_above": q_doc.get("qp_none_above", 0),
-                    "qn_optional": q_doc.get("qn_optional", 0)
+                    "qn_optional": q_doc.get("qn_optional", 0),
+                    "qp_dont_know": q_doc.get("qp_dont_know", 0),
+                    "qp_dont_know_scope": q_doc.get("qp_dont_know_scope") or "Pares"
                 })
 
             # Datos de participantes
@@ -685,6 +687,15 @@ def _process_manual_questions(questions_data, user_company, user_contact):
                 
                 new_question.qn_optional = q.get("qn_optional", 0)
 
+                q_mnemonic = frappe.db.get_value("qp_IQ_QuestionType", q["type"], "qnt_mnemonico") if q.get("type") else None
+                if q.get("category_name") == "Liderazgo" and q_mnemonic in ("scale_likert", "scale_emoji") and q.get("qp_dont_know"):
+                    new_question.qp_dont_know = 1
+                    scope_val = q.get("qp_dont_know_scope")
+                    new_question.qp_dont_know_scope = scope_val if scope_val in ("Pares", "Todos los colaboradores") else "Pares"
+                else:
+                    new_question.qp_dont_know = 0
+                    new_question.qp_dont_know_scope = "Pares"
+
                 topic_val = q.get("culture") or q.get("qp_topic_title") or q.get("qp_topic")
                 if topic_val:
                     new_question.qp_topic = _get_or_create_demographic_type(
@@ -978,6 +989,24 @@ def _build_preview_survey_elements(questions_data, is_leadership=False, test_rol
 
         elif question_type_mnemonic == "text_short":
             element["maxLength"] = 70
+
+        # Inyectar "No sabe / No responde" en previsualización Beta de Liderazgo (excluyendo Autoevaluación)
+        if use_others and question_type_mnemonic in ("scale_likert", "scale_emoji"):
+            dk_flag = q.get("qp_dont_know")
+            dk_scope = q.get("qp_dont_know_scope")
+            if dk_flag is None and q_doc:
+                dk_flag = q_doc.get("qp_dont_know", 0)
+            if not dk_scope and q_doc:
+                dk_scope = q_doc.get("qp_dont_know_scope") or "Pares"
+            dk_scope = (dk_scope or "Pares").strip()
+            role_norm = (test_role or "").strip().lower()
+            allow_dk = (dk_scope == "Todos los colaboradores") or (role_norm == "par")
+            if dk_flag and allow_dk and isinstance(element.get("choices"), list):
+                element["choices"].append({
+                    "text": "No sabe / No responde",
+                    "value": 0,
+                    "imageLink": LIKERT_ICON_MAP[3]
+                })
 
         elements.append(element)
 
@@ -1735,7 +1764,9 @@ def send_beta_measurement(measurement_data=None, beta_emails=None, test_role="Au
                     "nps_max": q_doc.qn_nps_max,
                     "qp_others": q_doc.get("qp_others", 0),
                     "qp_none_above": q_doc.get("qp_none_above", 0),
-                    "qn_optional": q_doc.get("qn_optional", 0)
+                    "qn_optional": q_doc.get("qn_optional", 0),
+                    "qp_dont_know": q_doc.get("qp_dont_know", 0),
+                    "qp_dont_know_scope": q_doc.get("qp_dont_know_scope") or "Pares"
                 })
         questions_list = questions_list or []
 

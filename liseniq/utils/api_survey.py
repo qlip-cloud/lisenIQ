@@ -203,7 +203,7 @@ def get_public_survey(survey_name, token=None, dni=None):
                                 el["choices"].append({
                                     "text": "No sabe / No responde",
                                     "value": 0,
-                                    "imageLink": "/files/aiq - ni de acuerdo ni desacuerdo.png"
+                                    "imageLink": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
                                 })
 
                 survey_data["survey_json"] = json.dumps(parsed_json)

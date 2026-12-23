@@ -1005,7 +1005,7 @@ def _build_preview_survey_elements(questions_data, is_leadership=False, test_rol
                 element["choices"].append({
                     "text": "No sabe / No responde",
                     "value": 0,
-                    "imageLink": LIKERT_ICON_MAP[3]
+                    "imageLink": transparent_gif
                 })
 
         elements.append(element)

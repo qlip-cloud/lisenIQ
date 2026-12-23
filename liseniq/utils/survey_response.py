@@ -300,14 +300,14 @@ def process_survey_response(doc, method):
                     elif isinstance(answer, dict) and "text" in answer and answer["text"] in options_map:
                         resp[q_name] = options_map[answer["text"]]
 
-            # Asegurar score = 0 cuando se responde "No sabe / No responde" en Liderazgo
+            # Guardar vacío ("") cuando se responde "No sabe / No responde" en Liderazgo para no afectar el score
             for q_name in dont_know_questions:
                 if q_name in resp:
                     answer = resp[q_name]
                     if answer in (0, "0", "No sabe / No responde"):
-                        resp[q_name] = 0
+                        resp[q_name] = ""
                     elif isinstance(answer, dict) and (answer.get("value") in (0, "0") or answer.get("text") == "No sabe / No responde"):
-                        resp[q_name] = 0
+                        resp[q_name] = ""
 
             doc.response_json = json.dumps(resp)
         except Exception:

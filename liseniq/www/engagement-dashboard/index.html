@@ -86,6 +86,18 @@ dl.glossary dd{margin:4px 0 0;font-size:13px;color:var(--text-2);}
 select.small{padding:6px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border);}
 .heat-legend{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--text-2);margin-top:8px;}
 .heat-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:middle;}
+.tl-picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:2px 14px;max-height:230px;overflow-y:auto;border:1px solid var(--border);border-radius:9px;padding:8px;}
+.tl-picker label{display:flex;align-items:center;gap:7px;font-size:12.5px;padding:5px 4px;border-radius:5px;cursor:pointer;}
+.tl-picker label:hover{background:#f5f3ff;}
+.tl-picker label.tl-current{cursor:default;font-weight:700;color:var(--header-dark);}
+.tl-picker input{accent-color:var(--header-dark);width:14px;height:14px;flex-shrink:0;}
+.tl-picker small{color:var(--text-2);font-weight:400;}
+.tl-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;}
+.tl-actions button{padding:7px 12px;border-radius:7px;border:1px solid var(--border);background:#fff;font-size:12px;cursor:pointer;}
+.tl-actions button.tl-apply{background:var(--header-dark);border-color:var(--header-dark);color:#fff;font-weight:700;}
+.tl-actions button:disabled{opacity:.5;cursor:not-allowed;}
+table.dtable th.tl-col{text-transform:none;font-size:11px;min-width:96px;}
+.tl-delta{display:block;font-size:10.5px;margin-top:3px;}
 #qlip-fab {
             position: fixed; bottom: 24px; right: 24px;
             width: 52px; height: 52px; border-radius: 50%;
@@ -581,7 +593,7 @@ function requestAiReport() {
 
   const TABS = [
     ['resumen', 'Resumen Ejecutivo'], ['dimensiones', 'Dimensiones & Atributos'], ['preguntas', 'Preguntas'],
-    ['enps', 'eNPS'], ['demografico', 'Demográfico'], ['tendencias', 'Tendencias'], ['abiertas', 'Preguntas Abiertas'],
+    ['enps', 'eNPS'], ['demografico', 'Demográfico'], ['tendencias', 'Tendencias'], ['timeline', 'Línea de tiempo'], ['abiertas', 'Preguntas Abiertas'],
     ['insights', 'Insights Automáticos'], ['glosario', 'Glosario'],
   ];
 
@@ -603,6 +615,7 @@ function requestAiReport() {
     renderWordClouds();
     renderGlosario();
     renderTendencias(CD.filterRecords(state.filters));
+    renderTimeline(CD.filterRecords(state.filters));
     loadTrendSurveysList();
     renderAll();
     document.addEventListener('click', e => {
@@ -693,6 +706,7 @@ function requestAiReport() {
     renderDemografico(records);
     renderInsights(records);
     renderTendencias(records);
+    renderTimeline(records);
   }
 
   function rankItem(i, a, opp) {
@@ -1143,6 +1157,7 @@ function requestAiReport() {
       trendState.error = 'No se pudo cargar la lista de mediciones.';
     }
     renderTendencias(CD.filterRecords(state.filters));
+    renderTimeline(CD.filterRecords(state.filters));
   }
 
   async function loadComparisonSurvey(surveyName) {
@@ -1196,10 +1211,18 @@ function requestAiReport() {
   }
 
   function filtersCompatibleWith(cd, filters) {
-    // Solo pasa los filtros cuyo campo (por key) también existe en la
-    // medición de comparación — evita filtrar por un campo que no aplica.
+    // Traslada a otra medición solo los filtros ACTIVOS de la medición actual
+    // (no "Todas"), y solo en campos que existan en ambas. El campo se empareja
+    // por key o por su nombre visible, porque el mismo campo demográfico
+    // (p. ej. "Sede") puede tener un ID distinto en cada medición.
     const compatible = {};
-    cd.demographicFields.forEach(f => { if (filters[f.key]) compatible[f.key] = filters[f.key]; });
+    CD.demographicFields.forEach((f, i) => {
+      const sel = filters[f.key];
+      if (!sel || sel.length >= CD.fieldOptions[i].length) return; // sin filtro activo en este campo
+      const target = cd.demographicFields.find(f2 => f2.key === f.key) ||
+        cd.demographicFields.find(f2 => normalizeSearch(f2.label) === normalizeSearch(f.label));
+      if (target) compatible[target.key] = sel;
+    });
     return compatible;
   }
 
@@ -1333,6 +1356,254 @@ function requestAiReport() {
         ]
       },
       options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { min: 1, max: 5 } }, plugins: { legend: { position: 'bottom' }, barDataLabels: { enabled: true } } }
+    });
+  }
+
+  // ----- Línea de tiempo (2 o más mediciones) -----
+  // La medición actual siempre está incluida; el usuario elige una o más
+  // mediciones adicionales (misma lista que Tendencias: mismo dueño y
+  // plantilla). Todas se ordenan por fecha y se emparejan por TEXTO
+  // (dimensión, atributo, pregunta), igual que en Tendencias.
+  const timelineState = { selected: [], pending: null, cache: {}, loading: false, error: null };
+
+  function fmtDate(d) {
+    if (!d) return '';
+    const dt = new Date(String(d).replace(' ', 'T'));
+    return isNaN(dt) ? String(d).slice(0, 10) : dt.toLocaleDateString('es-CO', { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+  function shortLabel(s, max) { s = String(s || ''); return s.length > max ? s.slice(0, max - 1) + '…' : s; }
+
+  async function fetchTimelineSurvey(name) {
+    if (name in timelineState.cache) return timelineState.cache[name];
+    const res = await fetch('/api/method/liseniq.api.engagement_dashboard.get_dashboard_data?survey=' + encodeURIComponent(name), { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const payload = data.message;
+    timelineState.cache[name] = (payload && payload.records && payload.records.length) ? new ClimaData(payload) : null;
+    return timelineState.cache[name];
+  }
+
+  async function applyTimelineSelection() {
+    timelineState.selected = [...(timelineState.pending || timelineState.selected)];
+    timelineState.pending = null;
+    timelineState.error = null;
+    if (timelineState.selected.length) {
+      timelineState.loading = true;
+      renderTimeline(CD.filterRecords(state.filters));
+      const failed = [];
+      await Promise.all(timelineState.selected.map(async name => {
+        try { await fetchTimelineSurvey(name); } catch (e) { console.error(e); failed.push(name); }
+      }));
+      timelineState.loading = false;
+      if (failed.length) timelineState.error = `No se pudieron cargar ${failed.length} de las mediciones seleccionadas; se muestran las demás.`;
+    }
+    renderTimeline(CD.filterRecords(state.filters));
+  }
+
+  function buildTimelineSeries(records) {
+    const list = trendState.surveysList || [];
+    const series = [{ name: SURVEY, title: SURVEY_TITLE, date: CD.meta.survey_date || null, cd: CD, records, current: true }];
+    timelineState.selected.forEach(name => {
+      if (!(name in timelineState.cache)) return; // no se pudo cargar
+      const cd = timelineState.cache[name];
+      const info = list.find(s => s.name === name) || {};
+      const recs = cd ? cd.filterRecords(filtersCompatibleWith(cd, state.filters)) : [];
+      series.push({ name, title: info.title || name, date: info.date || (cd && cd.meta.survey_date) || null, cd, records: recs, current: false });
+    });
+    // Orden cronológico (más antigua a la izquierda). Sin fecha → al final.
+    series.sort((a, b) => {
+      if (a.date && b.date) return String(a.date).localeCompare(String(b.date));
+      if (!a.date && !b.date) return 0;
+      return a.date ? -1 : 1;
+    });
+    series.forEach(s => {
+      s.n = s.records.length;
+      s.ok = !!s.cd && s.n >= MIN_N; // privacidad: menos de MIN_N respuestas → no se muestra
+      s.kpis = null; s.dims = {}; s.attrs = {}; s.qs = {};
+      if (!s.ok) return;
+      s.kpis = s.cd.computeKPIs(s.records);
+      s.cd.computeDimensionScores(s.records).forEach(d => { s.dims[normalizeSearch(d.tema)] = d.avg; });
+      s.cd.computeAllAttributeScores(s.records).filter(a => a.n > 0).forEach(a => { s.attrs[normalizeSearch(a.tema + '|||' + a.variable)] = a.avg; });
+      s.cd.computeQuestionScores(s.records).filter(q => q.n > 0).forEach(q => { s.qs[normalizeSearch(q.pregunta)] = q.avg; });
+    });
+    return series;
+  }
+
+  // Catálogo unificado (dimensiones, atributos, preguntas) de todas las
+  // mediciones: primero el orden de la medición actual, luego lo que solo
+  // exista en las otras.
+  function buildTimelineCatalog(series) {
+    const cat = { dims: [], attrs: [], qs: [] }, seen = { dims: new Set(), attrs: new Set(), qs: new Set() };
+    const ordered = [series.find(s => s.current), ...series.filter(s => !s.current)];
+    ordered.forEach(s => {
+      if (!s || !s.cd) return;
+      s.cd.dimensions.forEach(tema => {
+        const k = normalizeSearch(tema);
+        if (!seen.dims.has(k)) { seen.dims.add(k); cat.dims.push({ key: k, tema }); }
+      });
+      s.cd.questions.forEach(([tema, variable, pregunta, isIndex]) => {
+        if (!isIndex) {
+          const ka = normalizeSearch(tema + '|||' + variable);
+          if (!seen.attrs.has(ka)) { seen.attrs.add(ka); cat.attrs.push({ key: ka, tema, variable }); }
+        }
+        const kq = normalizeSearch(pregunta);
+        if (!seen.qs.has(kq)) { seen.qs.add(kq); cat.qs.push({ key: kq, tema, temaKey: normalizeSearch(tema), variable, pregunta, isIndex }); }
+      });
+    });
+    return cat;
+  }
+
+  function renderTimeline(records) {
+    const panel = document.getElementById('tab-timeline');
+    if (!panel || !CD) return;
+
+    const list = trendState.surveysList;
+    const checkedSet = new Set(timelineState.pending || timelineState.selected);
+    const pickerRows = (list || []).map(s => `<label><input type="checkbox" value="${escapeHtml(s.name)}" ${checkedSet.has(s.name) ? 'checked' : ''}>
+        <span>${escapeHtml(s.title)}${s.date ? ` <small>· ${escapeHtml(fmtDate(s.date))}</small>` : ''}</span></label>`).join('');
+    const filterActive = isFilterActive();
+    const pickerHTML = `
+      <div class="card pdf-skip">
+        <h3>Línea de tiempo de mediciones</h3>
+        <p class="section-intro">Selecciona una o más mediciones para verlas junto a la actual, ordenadas de la más antigua a la más reciente. Dimensiones, atributos y preguntas se emparejan por su texto. ${filterActive ? 'Tus filtros activos se aplican también a las demás mediciones, en los campos demográficos que existan en cada una.' : 'Sin filtros activos se comparan los totales de cada medición.'}</p>
+        ${list === null ? '<p class="section-intro">Cargando mediciones…</p>'
+          : !list.length ? '<p class="section-intro">No hay otras mediciones comparables (mismo cliente y misma plantilla).</p>'
+          : `<div class="tl-picker">
+              <label class="tl-current"><input type="checkbox" checked disabled><span>${escapeHtml(SURVEY_TITLE)} <small>· medición actual${CD.meta.survey_date ? ' · ' + escapeHtml(fmtDate(CD.meta.survey_date)) : ''}</small></span></label>
+              ${pickerRows}
+            </div>
+            <div class="tl-actions">
+              <button type="button" id="tl-all">Todas</button>
+              <button type="button" id="tl-none">Ninguna</button>
+              <button type="button" id="tl-apply" class="tl-apply">Ver línea de tiempo</button>
+              <span id="tl-count" class="section-intro" style="margin:0"></span>
+            </div>`}
+      </div>`;
+
+    const attach = () => {
+      const picker = panel.querySelector('.tl-picker');
+      if (!picker) return;
+      const boxes = () => Array.from(picker.querySelectorAll('input[type=checkbox]:not([disabled])'));
+      const update = () => {
+        timelineState.pending = boxes().filter(b => b.checked).map(b => b.value);
+        const n = timelineState.pending.length;
+        document.getElementById('tl-count').textContent = n ? `${n + 1} mediciones seleccionadas (incluye la actual)` : 'Selecciona al menos una medición adicional.';
+        document.getElementById('tl-apply').disabled = !n || timelineState.loading;
+      };
+      boxes().forEach(b => b.addEventListener('change', update));
+      document.getElementById('tl-all').addEventListener('click', () => { boxes().forEach(b => b.checked = true); update(); });
+      document.getElementById('tl-none').addEventListener('click', () => { boxes().forEach(b => b.checked = false); update(); });
+      document.getElementById('tl-apply').addEventListener('click', applyTimelineSelection);
+      update();
+    };
+
+    if (timelineState.loading) { panel.innerHTML = pickerHTML + '<div class="card"><p class="section-intro">Cargando las mediciones seleccionadas…</p></div>'; attach(); return; }
+    const errorHTML = timelineState.error ? `<div class="card"><p class="section-intro">${escapeHtml(timelineState.error)}</p></div>` : '';
+
+    const series = buildTimelineSeries(records);
+    if (series.length < 2) {
+      panel.innerHTML = pickerHTML + errorHTML + '<div class="card"><p class="section-intro">Selecciona arriba al menos una medición adicional y pulsa "Ver línea de tiempo".</p></div>';
+      attach(); return;
+    }
+
+    const cat = buildTimelineCatalog(series);
+    const okSeries = series.filter(s => s.ok);
+
+    // ---- helpers de tabla ----
+    const colHead = s => `<th class="tl-col" title="${escapeHtml(s.title)}">${escapeHtml(shortLabel(s.title, 30))}<br><small>${escapeHtml(fmtDate(s.date))}${s.current ? ' · actual' : ''}</small></th>`;
+    const headCols = series.map(colHead).join('');
+    // Celda con el valor y, debajo, el cambio frente a la medición anterior que tenga dato
+    function rowCells(getVal, opts) {
+      const o = Object.assign({ fmt: fmt1, color: v => heatTier(v).color, deltaFmt: fmt1 }, opts || {});
+      let prev = null, first = null, last = null, count = 0;
+      const cells = series.map(s => {
+        if (!s.ok) return `<td style="color:var(--text-2);font-size:11px">${s.cd ? `n insuficiente (&lt;${MIN_N})` : 'Sin respuestas'}</td>`;
+        const v = getVal(s);
+        if (v == null || isNaN(v)) return '<td style="color:var(--text-2)">N/D</td>';
+        const delta = prev != null ? `<span class="tl-delta">${trendPill(v, prev, o.deltaFmt)}</span>` : '';
+        prev = v; if (first == null) first = v; last = v; count++;
+        return `<td><span class="pill" style="background:${o.color(v)}">${o.fmt(v)}</span>${delta}</td>`;
+      }).join('');
+      return cells + `<td>${count >= 2 ? trendPill(last, first, o.deltaFmt) : '—'}</td>`;
+    }
+    const tableHTML = (firstCols, rows) => `<table class="dtable"><thead><tr>${firstCols}${headCols}<th class="tl-col">Δ primera → última</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+    // ---- KPIs ----
+    const kpiRows = [
+      ['Puntaje General', s => s.kpis.puntajeActual, {}],
+      ['Índice de Engagement', s => s.kpis.indiceEngagement, {}],
+      ['Puntaje Ponderado', s => s.kpis.puntajePonderado, {}],
+      ['eNPS', s => s.kpis.enpsScore, { fmt: fmtEnps, color: v => enpsBand(v).color, deltaFmt: v => v.toFixed(1) }],
+    ].map(([label, fn, o]) => `<tr><td style="font-weight:700">${label}</td>${rowCells(fn, o)}</tr>`).join('')
+      + `<tr><td style="font-weight:700">Respuestas</td>${series.map(s => `<td>${s.n}</td>`).join('')}<td></td></tr>`;
+
+    // ---- Dimensiones / atributos / índice / preguntas ----
+    const dimRows = cat.dims.map(d => `<tr><td style="font-weight:700">${escapeHtml(d.tema)}</td>${rowCells(s => s.dims[d.key])}</tr>`).join('');
+    const attrRows = cat.attrs.map(a => `<tr><td>${escapeHtml(a.tema)}</td><td>${escapeHtml(a.variable)}</td>${rowCells(s => s.attrs[a.key])}</tr>`).join('');
+    const idxQs = cat.qs.filter(q => q.isIndex);
+    const idxRows = idxQs.map(q => `<tr><td>${escapeHtml(q.tema)}</td><td style="max-width:280px">${escapeHtml(q.pregunta)}</td>${rowCells(s => s.qs[q.key])}</tr>`).join('');
+    const qGroups = cat.dims.map(d => ({ tema: d.tema, items: cat.qs.filter(q => q.temaKey === d.key) })).filter(g => g.items.length);
+
+    const chartLabels = series.map(s => [shortLabel(s.title, 26), fmtDate(s.date) + (s.current ? ' (actual)' : '')]);
+
+    panel.innerHTML = pickerHTML + errorHTML + `
+      <div class="card">${dlBtn('table-tl-kpi-wrap', 'linea_tiempo_kpis', 'element')}<h3>Evolución de indicadores clave</h3>
+        <p class="section-intro">Cada columna es una medición, de la más antigua a la más reciente. Debajo de cada valor se ve el cambio frente a la medición anterior.</p>
+        <div style="overflow-x:auto" id="table-tl-kpi-wrap">${tableHTML('<th>Indicador</th>', kpiRows)}</div>
+      </div>
+      <div class="grid-2b">
+        <div class="card">${dlBtn('chart-tl-kpi', 'linea_tiempo_puntajes')}<h3>Puntajes en el tiempo</h3><p class="section-intro">Escala 1–5.</p><div class="chart-box"><canvas id="chart-tl-kpi"></canvas></div></div>
+        <div class="card">${dlBtn('chart-tl-enps', 'linea_tiempo_enps')}<h3>eNPS en el tiempo</h3><p class="section-intro">Rango −100 a +100, coloreado según la interpretación del eNPS.</p><div class="chart-box"><canvas id="chart-tl-enps"></canvas></div></div>
+      </div>
+      <div class="card">${dlBtn('chart-tl-dims', 'linea_tiempo_dimensiones')}<h3>Dimensiones en el tiempo</h3><p class="section-intro">Una línea por dimensión. Escala 1–5.</p><div class="chart-box" style="height:380px"><canvas id="chart-tl-dims"></canvas></div></div>
+      <div class="card">${dlBtn('table-tl-dims-wrap', 'linea_tiempo_tabla_dimensiones', 'element')}<h3>Dimensiones por medición</h3>
+        <div style="overflow-x:auto" id="table-tl-dims-wrap">${tableHTML('<th>Dimensión</th>', dimRows)}</div>${heatLegendHTML()}</div>
+      <div class="card">${dlBtn('table-tl-idx-wrap', 'linea_tiempo_indice_engagement', 'element')}<h3>Índice de Engagement por medición</h3>
+        <p class="section-intro">Preguntas ancla de cada dimensión.</p>
+        <div style="overflow-x:auto" id="table-tl-idx-wrap">${idxRows ? tableHTML('<th>Dimensión</th><th>Pregunta</th>', idxRows) : '<p class="section-intro">No hay preguntas de Índice de Engagement en estas mediciones.</p>'}</div></div>
+      <div class="card">${dlBtn('table-tl-attr-wrap', 'linea_tiempo_atributos', 'element')}<h3>Atributos por medición</h3>
+        <div style="overflow-x:auto" id="table-tl-attr-wrap">${tableHTML('<th>Dimensión</th><th>Atributo</th>', attrRows)}</div></div>
+      <div class="card pdf-skip"><h3>Preguntas por medición</h3><p class="section-intro">Agrupadas por dimensión. "N/D" = la pregunta no existe (con el mismo texto) en esa medición.</p></div>
+      ${qGroups.map(g => `<div class="card">${dlBtn('tlq-' + slug(g.tema), 'linea_tiempo_preguntas_' + slug(g.tema), 'element')}<h3>${escapeHtml(g.tema)} <span style="color:var(--text-2);font-weight:400;font-size:12px">(${g.items.length} preguntas)</span></h3>
+        <div style="overflow-x:auto" id="tlq-${slug(g.tema)}">${tableHTML('<th>Atributo</th><th>Pregunta</th>',
+          g.items.map(q => `<tr><td>${escapeHtml(q.variable)}</td><td style="max-width:280px">${escapeHtml(q.pregunta)}${q.isIndex ? ' <span class="badge ok">Índice</span>' : ''}</td>${rowCells(s => s.qs[q.key])}</tr>`).join(''))}</div>
+      </div>`).join('')}
+    `;
+    attach();
+
+    // ---- gráficas ----
+    const val = (s, fn) => (s.ok ? fn(s) : null);
+    destroyChart('chart-tl-kpi');
+    charts['chart-tl-kpi'] = new Chart(document.getElementById('chart-tl-kpi').getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: chartLabels,
+        datasets: [
+          { label: 'Puntaje General', data: series.map(s => val(s, x => x.kpis.puntajeActual)), borderColor: '#5E12CC', backgroundColor: '#5E12CC', tension: 0.2, spanGaps: true },
+          { label: 'Índice de Engagement', data: series.map(s => val(s, x => x.kpis.indiceEngagement)), borderColor: '#05C3DD', backgroundColor: '#05C3DD', tension: 0.2, spanGaps: true },
+          { label: 'Puntaje Ponderado', data: series.map(s => val(s, x => x.kpis.puntajePonderado)), borderColor: '#FF6900', backgroundColor: '#FF6900', borderDash: [5, 3], tension: 0.2, spanGaps: true },
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5 } }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.raw == null ? 'N/D' : Number(c.raw).toFixed(2)}` } } } }
+    });
+
+    destroyChart('chart-tl-enps');
+    const enpsVals = series.map(s => val(s, x => x.kpis.enpsScore));
+    charts['chart-tl-enps'] = new Chart(document.getElementById('chart-tl-enps').getContext('2d'), {
+      type: 'bar',
+      data: { labels: chartLabels, datasets: [{ label: 'eNPS', data: enpsVals, backgroundColor: enpsVals.map(v => enpsBand(v).color), borderRadius: 6 }] },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: -100, max: 100 } }, plugins: { legend: { display: false }, barDataLabels: { enabled: true, format: v => (v > 0 ? '+' : '') + v.toFixed(1) } } }
+    });
+
+    destroyChart('chart-tl-dims');
+    const dimColors = ['#5E12CC', '#05C3DD', '#FF6900', '#438D42', '#772583', '#FFAC00', '#002D62', '#FF0000'];
+    charts['chart-tl-dims'] = new Chart(document.getElementById('chart-tl-dims').getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: chartLabels,
+        datasets: cat.dims.map((d, i) => ({ label: d.tema, data: series.map(s => val(s, x => x.dims[d.key])), borderColor: dimColors[i % dimColors.length], backgroundColor: dimColors[i % dimColors.length], tension: 0.2, spanGaps: true }))
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5 } }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.raw == null ? 'N/D' : Number(c.raw).toFixed(2)}` } } } }
     });
   }
 

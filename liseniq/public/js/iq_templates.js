@@ -184,6 +184,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         <div>
                             <span class="review-question-tag">Dimensión: ${frappe.utils.escape_html(question.demographic || 'General')}</span>
                             ${(question.culture || question.qp_topic_title) ? `<span class="review-question-tag" style="margin-left:10px;">Tema: ${frappe.utils.escape_html(question.culture || question.qp_topic_title)}</span>` : ''}
+                            ${question.qp_dont_know ? `<span class="review-question-tag" style="margin-left:10px;">No sabe / No responde: ${frappe.utils.escape_html(question.qp_dont_know_scope || 'Pares')}</span>` : ''}
                         </div>
                     </div>
                     ${optionsHtml}
@@ -219,7 +220,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     qp_topic: topicClean,
                     qp_others: q.qp_others ? 1 : 0,
                     qp_none_above: q.qp_none_above ? 1 : 0,
-                    qn_optional: q.qn_optional ? 1 : 0
+                    qn_optional: q.qn_optional ? 1 : 0,
+                    qp_dont_know: q.qp_dont_know ? 1 : 0,
+                    qp_dont_know_scope: q.qp_dont_know_scope || 'Pares'
                 };
                 if (q.options) {
                     if (q.typeName === 'Likert' || q.typeName === 'Likert Visual') {

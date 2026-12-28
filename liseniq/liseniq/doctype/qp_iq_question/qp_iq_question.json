@@ -1,6 +1,6 @@
 {
  "actions": [],
- "creation": "2025-06-04 20:52:15.249007",
+ "creation": "2026-12-21 20:52:15.249007",
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
@@ -29,7 +29,9 @@
   "qn_nps_min",
   "qn_nps_max",
   "qp_others",
-  "qp_none_above"
+  "qp_none_above",
+  "qp_dont_know",
+  "qp_dont_know_scope"
  ],
  "fields": [
   {
@@ -181,11 +183,25 @@
    "fieldtype": "Link",
    "label": "Tema",
    "options": "qp_IQ_DemographicType"
+  },
+  {
+   "default": "0",
+   "fieldname": "qp_dont_know",
+   "fieldtype": "Check",
+   "label": "Permitir opci\u00f3n \u00abNo sabe / No responde\u00bb"
+  },
+  {
+   "default": "Pares",
+   "depends_on": "eval:doc.qp_dont_know==1",
+   "fieldname": "qp_dont_know_scope",
+   "fieldtype": "Select",
+   "label": "Aplicar \u00abNo sabe / No responde\u00bb a",
+   "options": "Pares\nTodos los colaboradores"
   }
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-06 18:49:49.492763",
+ "modified": "2026-12-21 18:49:49.492763",
  "modified_by": "Administrator",
  "module": "Liseniq",
  "name": "qp_IQ_Question",

@@ -22,11 +22,13 @@
   "ap_origin_survey",
   "ap_scope_type",
   "ap_col_scope",
-  "ap_dimension",
   "ap_topic",
+  "ap_dimension",
   "ap_question",
   "ap_scope_label",
   "ap_sec_goal",
+  "ap_goal_type",
+  "ap_qualitative_goal",
   "ap_initial_score",
   "ap_target_score",
   "ap_expected_increment",
@@ -159,32 +161,30 @@
    "reqd": 1
   },
   {
-   "default": "Medición",
    "fieldname": "ap_scope_type",
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Tipo de Alcance",
-   "options": "Medición\nDimensión\nTema\nPregunta",
-   "reqd": 1
+   "options": "\nMedición\nTema\nDimensión\nPregunta"
   },
   {
    "fieldname": "ap_col_scope",
    "fieldtype": "Column Break"
   },
   {
-   "depends_on": "eval:in_list(['Dimensión', 'Tema', 'Pregunta'], doc.ap_scope_type)",
-   "fieldname": "ap_dimension",
-   "fieldtype": "Link",
-   "label": "Dimensión",
-   "mandatory_depends_on": "eval:in_list(['Dimensión', 'Tema', 'Pregunta'], doc.ap_scope_type)",
-   "options": "qp_IQ_DemographicType"
-  },
-  {
-   "depends_on": "eval:in_list(['Tema', 'Pregunta'], doc.ap_scope_type)",
+   "depends_on": "eval:in_list(['Tema', 'Dimensión', 'Pregunta'], doc.ap_scope_type)",
    "fieldname": "ap_topic",
    "fieldtype": "Link",
    "label": "Tema",
-   "mandatory_depends_on": "eval:doc.ap_scope_type == 'Tema'",
+   "mandatory_depends_on": "eval:in_list(['Tema', 'Dimensión', 'Pregunta'], doc.ap_scope_type)",
+   "options": "qp_IQ_DemographicType"
+  },
+  {
+   "depends_on": "eval:in_list(['Dimensión', 'Pregunta'], doc.ap_scope_type)",
+   "fieldname": "ap_dimension",
+   "fieldtype": "Link",
+   "label": "Dimensión",
+   "mandatory_depends_on": "eval:doc.ap_scope_type == 'Dimensión'",
    "options": "qp_IQ_DemographicType"
   },
   {
@@ -208,21 +208,37 @@
    "label": "3. Meta"
   },
   {
+   "fieldname": "ap_goal_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Tipo de Meta",
+   "options": "\nCuantitativa\nCualitativa"
+  },
+  {
+   "depends_on": "eval:doc.ap_goal_type == 'Cualitativa'",
+   "fieldname": "ap_qualitative_goal",
+   "fieldtype": "Small Text",
+   "label": "Meta Cualitativa",
+   "mandatory_depends_on": "eval:doc.ap_goal_type == 'Cualitativa'"
+  },
+  {
+   "depends_on": "eval:doc.ap_goal_type == 'Cuantitativa'",
    "fieldname": "ap_initial_score",
    "fieldtype": "Float",
    "label": "Puntaje Inicial (Resultado Actual)",
    "precision": "2",
-   "read_only": 1,
-   "reqd": 1
+   "read_only": 1
   },
   {
+   "depends_on": "eval:doc.ap_goal_type == 'Cuantitativa'",
    "fieldname": "ap_target_score",
    "fieldtype": "Float",
    "label": "Puntaje Objetivo (Meta)",
-   "precision": "2",
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.ap_goal_type == 'Cuantitativa'",
+   "precision": "2"
   },
   {
+   "depends_on": "eval:doc.ap_goal_type == 'Cuantitativa'",
    "fieldname": "ap_expected_increment",
    "fieldtype": "Float",
    "label": "Incremento Esperado",
@@ -240,6 +256,7 @@
   },
   {
    "default": "1",
+   "depends_on": "eval:doc.ap_goal_type == 'Cuantitativa'",
    "fieldname": "ap_scale_min",
    "fieldtype": "Float",
    "label": "Escala Mínima",
@@ -248,6 +265,7 @@
   },
   {
    "default": "5",
+   "depends_on": "eval:doc.ap_goal_type == 'Cuantitativa'",
    "fieldname": "ap_scale_max",
    "fieldtype": "Float",
    "label": "Escala Máxima",
@@ -371,7 +389,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-17 19:00:49.000000",
+ "modified": "2026-12-07 09:05:00.000000",
  "modified_by": "Administrator",
  "module": "Liseniq",
  "name": "qp_IQ_ActionPlan",

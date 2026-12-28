@@ -230,6 +230,8 @@ def get_questions_from_template(template_name):
             "qp_others": q_doc.get("qp_others", 0),
             "qp_none_above": q_doc.get("qp_none_above", 0),
             "qn_optional": q_doc.get("qn_optional", 0),
+            "qp_dont_know": q_doc.get("qp_dont_know", 0),
+            "qp_dont_know_scope": q_doc.get("qp_dont_know_scope") or "Pares",
             "options": []
         }
 
@@ -324,6 +326,17 @@ def create_question_from_template_wizard(question_data):
         question_doc.qp_others = data.get("qp_others", 0)
         question_doc.qp_none_above = data.get("qp_none_above", 0)
         question_doc.qn_optional = data.get("qn_optional", 0)
+
+        # Opción No sabe / No responde: solo Liderazgo y tipo Likert / Likert Visual
+        cat_label = frappe.db.get_value("qp_IQ_TemplateCategory", question_doc.qn_category, "qnc_category") if question_doc.qn_category else None
+        q_mnemonic = frappe.db.get_value("qp_IQ_QuestionType", question_doc.qn_type, "qnt_mnemonico") if question_doc.qn_type else None
+        if cat_label == "Liderazgo" and q_mnemonic in ("scale_likert", "scale_emoji") and data.get("qp_dont_know"):
+            question_doc.qp_dont_know = 1
+            scope_val = data.get("qp_dont_know_scope")
+            question_doc.qp_dont_know_scope = scope_val if scope_val in ("Pares", "Todos los colaboradores") else "Pares"
+        else:
+            question_doc.qp_dont_know = 0
+            question_doc.qp_dont_know_scope = "Pares"
         
         demographic_title = data.get("qn_demographic")
         if demographic_title:
@@ -457,7 +470,8 @@ def get_bank_data(keyword=None, topic=None, template_category=None):
             "qn_category", "qn_type", "qn_nps_min",
             "qn_nps_max", "qn_positive_statement", "qn_negative_statement", "qn_demographic",
             "qp_topic",
-            "qp_others", "qp_none_above", "qn_optional"
+            "qp_others", "qp_none_above", "qn_optional",
+            "qp_dont_know", "qp_dont_know_scope"
         ],
         ignore_permissions=True
     )

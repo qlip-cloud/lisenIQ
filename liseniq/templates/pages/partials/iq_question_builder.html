@@ -81,6 +81,25 @@
         </div>
     </div>
 
+    <!-- Opción No sabe / No responde (Solo Liderazgo: Likert y Likert Visual) -->
+    <div id="dont-know-options-container" class="row mt-3 d-none">
+        <div class="col-md-12">
+            <div class="form-check custom-checkbox-align" style="padding-left: 1.5rem;">
+                <input class="form-check-input" type="checkbox" id="new_question_dont_know" style="margin-left: -1.5rem; margin-top: 0.25rem;">
+                <label class="form-check-label small text-muted" for="new_question_dont_know" style="cursor: pointer;">
+                    Habilitar opción "No sabe / No responde"
+                </label>
+            </div>
+            <div id="dont-know-scope-container" class="mt-2 d-none" style="padding-left: 1.5rem; max-width: 320px;">
+                <label for="new_question_dont_know_scope" class="small text-muted">Mostrar "No sabe / No responde" a</label>
+                <select class="form-control form-select form-control-sm" id="new_question_dont_know_scope">
+                    <option value="Pares" selected>Pares</option>
+                    <option value="Todos los colaboradores">Todos los colaboradores</option>
+                </select>
+            </div>
+        </div>
+    </div>
+
     <div id="options-based-section" class="mt-4 d-none">
         <label class="small text-muted">Opciones de respuesta</label>
         <div id="options-container">
